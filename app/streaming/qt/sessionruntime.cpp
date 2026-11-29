@@ -114,12 +114,18 @@ QtSessionRuntime::QtSessionRuntime(Session* session) : QObject(session), m_Sessi
     connect(session, &Session::qtStatisticsUpdated, this, [this](const QString& text) {
         for (auto& shell : m_Windows) shell->surface().setStatisticsText(text);
     });
-    connect(session, &Session::activeSessionTakeoverRequested, this, [this] {
-        // The existing launcher owns the authenticated takeover dialog. Never
-        // bury it under a fullscreen stream surface while startup is waiting.
+    const auto showLauncherForDecision = [this] {
+        // The launcher owns these dialogs, including when a fullscreen stream
+        // surface is already visible during connection startup.
+        if (m_Session->m_Lifecycle.stopping() || !m_Launcher) return;
         for (auto& shell : m_Windows) shell->hide();
-        if (m_Launcher) { m_Launcher->show(); m_Launcher->raise(); m_Launcher->requestActivate(); }
-    });
+        m_Launcher->show();
+        m_Launcher->raise();
+        m_Launcher->requestActivate();
+    };
+    connect(session, &Session::activeSessionTakeoverRequested, this, showLauncherForDecision);
+    connect(session, &Session::desktopSignOutRequested, this, showLauncherForDecision);
+    connect(session, &Session::desktopCollaborationRequested, this, showLauncherForDecision);
     connect(session, &Session::connectionStarted, this, [this] {
         if (m_Session->m_Lifecycle.stopping()) return;
         showPresentationWindows();
