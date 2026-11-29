@@ -131,8 +131,8 @@ QtSessionRuntime::QtSessionRuntime(Session* session) : QObject(session), m_Sessi
         if (m_Session->m_Lifecycle.stopping()) return;
         m_LauncherDecisionPending = false;
         m_ConnectionStarted = true;
-        showPresentationWindows();
-        updateGeometry();
+        // The next layout handoff selects the stream windows. The initial
+        // layout can still describe the local displays when joining as a guest.
     });
 #ifdef Q_OS_MACOS
     connect(static_cast<MacApplication*>(qGuiApp), &MacApplication::exitRequested, this, &QtSessionRuntime::stop);
@@ -339,7 +339,7 @@ void QtSessionRuntime::addWindow(QScreen* screen, const QString& key, bool prima
         emit m_Session->displayLaunchError(reason); stop();
     });
 #endif
-    shell->prepareForSession(desktop, m_ConnectionStarted && m_Fullscreen && (primary || m_SpanDisplays));
+    shell->prepareForSession(desktop, false);
     if (m_Session->m_Lifecycle.stopping()) return;
     auto& surface = shell->surface();
     shell->installEventFilter(this);
@@ -809,6 +809,7 @@ void QtSessionRuntime::finishWorker()
 void QtSessionRuntime::setStreaming(QSize size)
 {
     if (!m_Session->m_Lifecycle.streaming() || m_Closing) return;
+    const bool firstPresentation = !m_BaselineApplied;
     m_StreamSize = size;
     if (!m_DisplayNotice.isEmpty() && !m_DisplayNoticeDeadline)
         m_DisplayNoticeDeadline = PlankClock::milliseconds() + 12000;
@@ -832,6 +833,8 @@ void QtSessionRuntime::setStreaming(QSize size)
         shell->surface().setEmbeddedCursor(!(LiGetHostFeatureFlags() & LI_FF_LOCAL_CURSOR));
     }
     setInputEnabled(m_InputGrabbed);
+    if (firstPresentation && m_Layout.guest && !m_Windows.empty())
+        m_Windows.front()->requestActivate();
 }
 
 void QtSessionRuntime::updateGeometry()
