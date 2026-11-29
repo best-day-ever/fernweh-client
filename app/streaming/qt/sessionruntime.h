@@ -71,6 +71,8 @@ private:
 
     Session* const m_Session;
     QPointer<QWindow> m_Launcher;
+    bool m_LauncherDecisionPending = false;
+    bool m_ConnectionStarted = false;
     std::vector<std::unique_ptr<QtPlatformSessionShell>> m_Windows;
     QList<QPointer<QScreen>> m_Screens;
     std::unique_ptr<QtVideoPresenter> m_Presenter;

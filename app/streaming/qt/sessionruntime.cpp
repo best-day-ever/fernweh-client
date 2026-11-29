@@ -115,10 +115,11 @@ QtSessionRuntime::QtSessionRuntime(Session* session) : QObject(session), m_Sessi
         for (auto& shell : m_Windows) shell->surface().setStatisticsText(text);
     });
     const auto showLauncherForDecision = [this] {
-        // The launcher owns these dialogs, including when a fullscreen stream
-        // surface is already visible during connection startup.
-        if (m_Session->m_Lifecycle.stopping() || !m_Launcher) return;
-        for (auto& shell : m_Windows) shell->hide();
+        if (m_Session->m_Lifecycle.stopping()) return;
+        m_LauncherDecisionPending = true;
+        showPresentationWindows();
+        if (!m_Launcher) return;
+        qInfo("Showing the connection decision in the launcher");
         m_Launcher->show();
         m_Launcher->raise();
         m_Launcher->requestActivate();
@@ -128,6 +129,8 @@ QtSessionRuntime::QtSessionRuntime(Session* session) : QObject(session), m_Sessi
     connect(session, &Session::desktopCollaborationRequested, this, showLauncherForDecision);
     connect(session, &Session::connectionStarted, this, [this] {
         if (m_Session->m_Lifecycle.stopping()) return;
+        m_LauncherDecisionPending = false;
+        m_ConnectionStarted = true;
         showPresentationWindows();
         updateGeometry();
     });
@@ -336,7 +339,7 @@ void QtSessionRuntime::addWindow(QScreen* screen, const QString& key, bool prima
         emit m_Session->displayLaunchError(reason); stop();
     });
 #endif
-    shell->prepareForSession(desktop, m_Fullscreen && (primary || m_SpanDisplays));
+    shell->prepareForSession(desktop, m_ConnectionStarted && m_Fullscreen && (primary || m_SpanDisplays));
     if (m_Session->m_Lifecycle.stopping()) return;
     auto& surface = shell->surface();
     shell->installEventFilter(this);
@@ -982,12 +985,16 @@ void QtSessionRuntime::toggleFullscreen()
 void QtSessionRuntime::showPresentationWindows()
 {
     QScopedValueRollback<bool> changing(m_ChangingPresentation, true);
+    // Keep startup out of native fullscreen Spaces while the launcher can
+    // still need a connection decision.
+    const bool fullscreen = m_ConnectionStarted && m_Fullscreen;
     for (size_t i = 0; i < m_Windows.size(); ++i) {
         m_Windows[i]->surface().cancelInput();
         const bool selected = !m_Layout.planned || m_Views.contains(m_Windows[i].get());
-        const bool show = selected && (!i || (m_Layout.planned ? !m_CollapsedDisplay :
-            (m_Fullscreen && m_SpanDisplays && !m_CollapsedDisplay)));
-        if (show) m_Windows[i]->showSession(m_Fullscreen);
+        const bool show = !m_LauncherDecisionPending && selected &&
+            (!i || (m_Layout.planned ? !m_CollapsedDisplay :
+                (fullscreen && m_SpanDisplays && !m_CollapsedDisplay)));
+        if (show) m_Windows[i]->showSession(fullscreen);
         else m_Windows[i]->hide();
     }
 }
