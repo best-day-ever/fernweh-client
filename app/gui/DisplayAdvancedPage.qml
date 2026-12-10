@@ -17,15 +17,26 @@ ColumnLayout {
     // this too, so a focused editor never needs a separate Apply button.
     property bool pending: false
     property string error: ""
+    readonly property var virtualMonitors: DisplaySetup.monitors.filter(function(monitor) {
+        return monitor.included && monitor.virtualSizeEditable
+    })
 
     function commit() {
         var edits = []
+        var diagonals = new Map()
+        for (var j = 0; j < diagonalRows.count; ++j) {
+            var diagonalRow = diagonalRows.itemAt(j)
+            if (diagonalRow) diagonals.set(diagonalRow.monitorKey, diagonalRow.diagonal)
+        }
         for (var i = 0; i < geometryRows.count; ++i) {
             var row = geometryRows.itemAt(i)
-            if (row) edits.push(row.edit())
+            if (!row) continue
+            var edit = row.edit()
+            if (diagonals.has(edit.key)) edit.diagonal = diagonals.get(edit.key)
+            edits.push(edit)
         }
         if (!DisplaySetup.applyGeometry(edits)) {
-            error = qsTr("Enter supported, even pixel dimensions and positions. Your changes have not been saved.")
+            error = qsTr("Use even pixel values and a diagonal from 7 to 100 inches, with up to one decimal place.")
             return false
         }
         pending = false
@@ -245,6 +256,58 @@ ColumnLayout {
         }
     }
 
+    ColumnLayout {
+        Layout.fillWidth: true
+        visible: page.virtualMonitors.length > 0
+        spacing: theme.spaceSmall
+
+        Label {
+            text: qsTr("Virtual monitor size")
+            color: theme.textPrimary
+            font.weight: Font.DemiBold
+        }
+
+        Label {
+            Layout.fillWidth: true
+            text: qsTr("Enter the diagonal in inches, or leave it blank for an automatic size based on the resolution.")
+            color: theme.textSecondary
+            wrapMode: Text.Wrap
+        }
+
+        Repeater {
+            id: diagonalRows
+            model: page.virtualMonitors
+
+            delegate: RowLayout {
+                readonly property string monitorKey: modelData.key
+                readonly property string diagonal: diagonalField.text
+                Layout.fillWidth: true
+
+                Label {
+                    text: modelData.name
+                    color: theme.textPrimary
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                }
+
+                PlankTextField {
+                    id: diagonalField
+                    objectName: "virtualMonitorDiagonal"
+                    Layout.preferredWidth: 120
+                    text: modelData.diagonalTenths === 0 ? "" : (modelData.diagonalTenths / 10).toLocaleString(
+                        Qt.locale(), "f", modelData.diagonalTenths % 10 === 0 ? 0 : 1)
+                    placeholderText: qsTr("Automatic")
+                    placeholderTextColor: theme.textSecondary
+                    validator: DoubleValidator { bottom: 7; top: 100; decimals: 1; notation: DoubleValidator.StandardNotation }
+                    onTextEdited: page.pending = true
+                    Keys.onReturnPressed: page.commit()
+                    Keys.onEnterPressed: page.commit()
+                    Accessible.name: qsTr("Virtual monitor diagonal in inches for %1").arg(modelData.name)
+                }
+            }
+        }
+    }
+
     RowLayout {
         Layout.fillWidth: true
         Button {
@@ -254,7 +317,7 @@ ColumnLayout {
         }
         Label {
             Layout.fillWidth: true
-            text: page.error !== "" ? page.error : page.pending ? qsTr("Dimensions edited. Update the preview to check them; Save applies them too.") : ""
+            text: page.error !== "" ? page.error : page.pending ? qsTr("Update the preview to check your edits. Save applies them too.") : ""
             visible: text !== ""
             color: page.error !== "" ? theme.warning : theme.textSecondary
             wrapMode: Text.Wrap

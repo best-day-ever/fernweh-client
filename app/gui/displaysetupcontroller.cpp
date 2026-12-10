@@ -271,11 +271,13 @@ bool DisplaySetupController::setCustomSize(const QString& key, int width, int he
 bool DisplaySetupController::applyGeometry(const QVariantList& edits)
 {
     const auto caps = m_Host.capabilities.valid ? m_Host.capabilities : DisplayArrangement::Capabilities::fleetDefault();
+    QMap<QString, int> virtualDiagonals;
     // Validate the complete form before changing anything. Invalid fields must
     // neither disappear nor partially overwrite a saved layout.
     for (const QVariant& value : edits) {
         const auto edit = value.toMap();
-        const auto* output = planned(edit.value(QStringLiteral("key")).toString());
+        const QString key = edit.value(QStringLiteral("key")).toString();
+        const auto* output = planned(key);
         if (!output || !output->included) continue;
         for (const QString& name : {QStringLiteral("width"), QStringLiteral("height"), QStringLiteral("x"), QStringLiteral("y")}) {
             bool ok = false;
@@ -288,6 +290,23 @@ bool DisplaySetupController::applyGeometry(const QVariantList& edits)
         if (width < caps.minOutput.width() || height < caps.minOutput.height() ||
                 width > caps.maxOutput.width() || height > caps.maxOutput.height() ||
                 qint64(width) * height > caps.maxPixels) return false;
+        if (edit.contains(QStringLiteral("diagonal")) &&
+                output->backing == DisplayArrangement::Backing::Virtual &&
+                (m_Host.unknownHost() || caps.virtualMonitorSize)) {
+            const QString text = edit.value(QStringLiteral("diagonal")).toString().trimmed();
+            int tenths = 0;
+            if (!text.isEmpty()) {
+                bool ok = false;
+                QLocale locale;
+                locale.setNumberOptions(locale.numberOptions() | QLocale::RejectGroupSeparator);
+                const double scaled = locale.toDouble(text, &ok) * 10;
+                if (!ok || !std::isfinite(scaled) || scaled < DisplayArrangement::MinimumDiagonalTenths ||
+                        scaled > DisplayArrangement::MaximumDiagonalTenths ||
+                        std::abs(scaled - std::round(scaled)) > 1e-8) return false;
+                tenths = int(std::round(scaled));
+            }
+            virtualDiagonals.insert(key, tenths);
+        }
     }
     bool changedGeometry = false;
     for (const QVariant& value : edits) {
@@ -295,6 +314,10 @@ bool DisplaySetupController::applyGeometry(const QVariantList& edits)
         const QString key = edit.value(QStringLiteral("key")).toString();
         const auto* output = planned(key);
         if (!output || !output->included) continue;
+        if (virtualDiagonals.contains(key) && virtualDiagonals.value(key) != output->diagonalTenths) {
+            m_Profile.choice(key).diagonalTenths = virtualDiagonals.value(key);
+            changedGeometry = true;
+        }
         const QSize size(edit.value(QStringLiteral("width")).toInt(), edit.value(QStringLiteral("height")).toInt());
         const QPoint position(edit.value(QStringLiteral("x")).toInt(), edit.value(QStringLiteral("y")).toInt());
         if (size != output->size) {
@@ -649,6 +672,9 @@ QVariantList DisplaySetupController::monitors() const
             {QStringLiteral("preference"), output.preference},
             {QStringLiteral("entry"), output.arrangementIndex},
             {QStringLiteral("scaled"), output.scaled},
+            {QStringLiteral("virtualSizeEditable"), output.backing == DisplayArrangement::Backing::Virtual &&
+                (m_Host.unknownHost() || m_Host.capabilities.virtualMonitorSize)},
+            {QStringLiteral("diagonalTenths"), output.diagonalTenths},
         };
         list.append(map);
     }

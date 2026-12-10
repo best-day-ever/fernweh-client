@@ -115,6 +115,8 @@ private slots:
 
     // Shared vectors (tests/protocol/display-arrangement-v1.json)
     void arrangementGrammarVectors();
+    void virtualDiagonalVectors();
+    void sendsStoredDiagonalsOnlyWhenSupported();
     void arrangementResolveVectors();
     void capabilitiesParseStrictly();
     void fleetDefaultCapabilities();
@@ -153,6 +155,52 @@ private slots:
     void arrangeInvariants();
 };
 
+
+void TestDisplayPlanner::virtualDiagonalVectors()
+{
+    const auto document = vectors();
+    QVERIFY(document.value(QStringLiteral("virtual_diagonals")).isArray());
+    auto legacy = DisplayArrangement::Capabilities::fleetDefault();
+    auto modern = legacy;
+    modern.virtualMonitorSize = true;
+    for (const auto& value : document.value(QStringLiteral("virtual_diagonals")).toArray()) {
+        const auto item = value.toObject();
+        const QString request = item.value(QStringLiteral("request")).toString();
+        QVector<DisplayArrangement::Entry> entries;
+        const QString error = DisplayArrangement::parse(request, entries);
+        QCOMPARE(error, item.value(QStringLiteral("error")).toString());
+        if (!error.isEmpty()) continue;
+        QCOMPARE(DisplayArrangement::serialize(entries), request);
+        QCOMPARE(DisplayArrangement::validate(request, legacy), QStringLiteral("not_negotiated"));
+        QVERIFY(DisplayArrangement::validate(request, modern).isEmpty());
+        const auto diagonals = item.value(QStringLiteral("diagonals")).toArray();
+        QCOMPARE(entries.size(), diagonals.size());
+        for (int index = 0; index < entries.size(); ++index) {
+            QCOMPARE(entries[index].diagonalTenths, diagonals.at(index).toInt());
+        }
+    }
+}
+
+void TestDisplayPlanner::sendsStoredDiagonalsOnlyWhenSupported()
+{
+    const QVector<NvClientDisplay> displays {macBook14()};
+    auto profile = DisplayPlanner::proposal(displays);
+    auto& monitor = profile.choice(displays.first().key);
+    monitor.backing = QStringLiteral("virtual");
+    monitor.diagonalTenths = 156;
+    auto caps = DisplayArrangement::Capabilities::fleetDefault();
+    const auto oldHost = DisplayPlanner::plan(displays, profile, arrangementHost(caps));
+    QVERIFY2(oldHost.ok, qPrintable(oldHost.error));
+    QVERIFY(oldHost.arrangement.startsWith(QLatin1String("1:")));
+
+    caps.virtualMonitorSize = true;
+    const auto newHost = DisplayPlanner::plan(displays, profile, arrangementHost(caps));
+    QVERIFY2(newHost.ok, qPrintable(newHost.error));
+    QVERIFY(newHost.arrangement.startsWith(QLatin1String("2:")));
+    QVERIFY(newHost.arrangement.endsWith(QLatin1String("@156")));
+    QCOMPARE(newHost.canvas, oldHost.canvas);
+    QCOMPARE(newHost.capture, oldHost.capture);
+}
 
 void TestDisplayPlanner::screenNoticeHonoursAskPreference()
 {
