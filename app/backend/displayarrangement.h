@@ -26,6 +26,8 @@ namespace DisplayArrangement {
 static constexpr int Feature = 0x8000000;
 static constexpr int MaximumEntries = 4;
 static constexpr int MaximumRequestBytes = 160;
+static constexpr int MinimumDiagonalTenths = 70;
+static constexpr int MaximumDiagonalTenths = 1000;
 
 enum class Preference { Auto, Physical, Virtual };
 enum class Backing { None, Physical, PhysicalViewport, Virtual };
@@ -39,6 +41,7 @@ struct Entry
 {
     QRect rect;
     Preference preference = Preference::Auto;
+    int diagonalTenths = 0;
 };
 
 struct PhysicalOutput
@@ -72,6 +75,7 @@ struct Capabilities
     QVector<int> refreshMillihz;
     QVector<PhysicalOutput> physicalOutputs;
     QMap<QString, EncodingLimit> encodingLimits;
+    bool virtualMonitorSize = false;
 
     // Strict: every field of version 1, in range, consistent.
     static bool fromJson(const QJsonObject& object, Capabilities& capabilities, QString* error = nullptr);

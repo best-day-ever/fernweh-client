@@ -466,8 +466,23 @@ bool NvOutputTopology::parseDisplayArrangement(const QJsonObject& object, const 
             (parsed.arrangementState != QLatin1String("idle") && parsed.arrangementState != QLatin1String("pending") &&
              parsed.arrangementState != QLatin1String("applied") && parsed.arrangementState != QLatin1String("failed")) ||
             (!parsed.arrangementRequest.isEmpty() &&
-             !DisplayArrangement::parse(parsed.arrangementRequest, entries).isEmpty())) {
+             (!parsed.arrangementRequest.startsWith(QLatin1String("1:")) ||
+              !DisplayArrangement::parse(parsed.arrangementRequest, entries).isEmpty()))) {
         return fail("Invalid host display arrangement state");
+    }
+    const QJsonValue sizedRequest = arrangement.value(QStringLiteral("sized_request"));
+    if (!sizedRequest.isUndefined()) {
+        QVector<DisplayArrangement::Entry> sizedEntries;
+        const QString request = sizedRequest.toString();
+        if (!parsed.displayCapabilities.virtualMonitorSize || !request.startsWith(QLatin1String("2:")) ||
+                !DisplayArrangement::parse(request, sizedEntries).isEmpty()) {
+            return fail("Invalid host virtual monitor size state");
+        }
+        for (auto& entry : sizedEntries) entry.diagonalTenths = 0;
+        if (DisplayArrangement::serialize(sizedEntries) != parsed.arrangementRequest) {
+            return fail("Virtual monitor size state disagrees with host display geometry");
+        }
+        parsed.arrangementRequest = request;
     }
     const QJsonArray outputs = object.value(QStringLiteral("outputs")).toArray();
     QVector<bool> seen(DisplayArrangement::MaximumEntries, false);
@@ -554,10 +569,19 @@ QJsonObject NvOutputTopology::toJson() const
     };
     if (arrangement) {
         serializedLayout.insert("startup_policy", startupPolicy);
-        serializedLayout.insert("arrangement", QJsonObject {
+        QJsonObject serializedArrangement {
             {"request", arrangementRequest},
             {"transition", QJsonObject {{"state", arrangementState}, {"reason", arrangementReason}}},
-        });
+        };
+        if (arrangementRequest.startsWith(QLatin1String("2:"))) {
+            QVector<DisplayArrangement::Entry> entries;
+            if (DisplayArrangement::parse(arrangementRequest, entries).isEmpty()) {
+                for (auto& entry : entries) entry.diagonalTenths = 0;
+                serializedArrangement.insert("request", DisplayArrangement::serialize(entries));
+                serializedArrangement.insert("sized_request", arrangementRequest);
+            }
+        }
+        serializedLayout.insert("arrangement", serializedArrangement);
     }
     QJsonObject document {
         {"schema_version", schemaVersion},

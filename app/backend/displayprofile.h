@@ -32,6 +32,8 @@
 
 #include <algorithm>
 
+#include "displayarrangement.h"
+
 namespace DisplayProfile {
 
 static constexpr int Version = 1;
@@ -47,6 +49,7 @@ struct MonitorChoice
     bool hasPosition = false; // manual placement only
     QPoint position;
     QString backing = QStringLiteral("auto"); // auto | physical | virtual
+    int diagonalTenths = 0; // 0 uses the host's automatic virtual monitor size
 };
 
 struct Profile
@@ -126,6 +129,7 @@ inline QJsonObject toJson(const Profile& profile)
         QJsonObject entry {{QStringLiteral("key"), monitor.key}, {QStringLiteral("on"), monitor.on},
                            {QStringLiteral("size"), sizeText(monitor)},
                            {QStringLiteral("backing"), monitor.backing}};
+        if (monitor.diagonalTenths != 0) entry.insert(QStringLiteral("diagonal_tenths"), monitor.diagonalTenths);
         if (monitor.hasPosition) {
             entry.insert(QStringLiteral("pos"), QJsonObject {{QStringLiteral("x"), monitor.position.x()},
                                                              {QStringLiteral("y"), monitor.position.y()}});
@@ -159,6 +163,11 @@ inline bool fromJson(const QJsonObject& object, Profile& result)
         monitor.key = entry.value(QStringLiteral("key")).toString();
         monitor.on = entry.value(QStringLiteral("on")).toBool(true);
         monitor.backing = entry.value(QStringLiteral("backing")).toString(QStringLiteral("auto"));
+        monitor.diagonalTenths = entry.value(QStringLiteral("diagonal_tenths")).toInt();
+        if (monitor.diagonalTenths < DisplayArrangement::MinimumDiagonalTenths ||
+                monitor.diagonalTenths > DisplayArrangement::MaximumDiagonalTenths) {
+            monitor.diagonalTenths = 0;
+        }
         if (monitor.key.isEmpty() || monitor.key.size() > 256 || profile.find(monitor.key) != nullptr ||
                 !sizeFromText(entry.value(QStringLiteral("size")).toString(QStringLiteral("exact")), monitor) ||
                 (monitor.backing != QLatin1String("auto") && monitor.backing != QLatin1String("physical") &&

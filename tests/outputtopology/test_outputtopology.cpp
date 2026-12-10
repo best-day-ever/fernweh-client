@@ -51,6 +51,7 @@ private slots:
     void keepsHostTopologyParsingStrict();
     void retriesOnlyAnEmptyModesetSnapshot();
     void parsesDisplayArrangementVector();
+    void preservesLegacyGeometryAlongsideVirtualMonitorSize();
     void ignoresArrangementFieldsWithoutTheFeature();
     void rejectsMalformedArrangementFields();
     void matchesRequestedArrangement();
@@ -1024,6 +1025,36 @@ QJsonObject arrangementVector()
     return QJsonDocument::fromJson(file.readAll()).object();
 }
 
+}
+
+void TestOutputTopology::preservesLegacyGeometryAlongsideVirtualMonitorSize()
+{
+    auto document = arrangementVector();
+    QVERIFY(!document.isEmpty());
+    auto caps = document.value(QStringLiteral("display_capabilities")).toObject();
+    caps.insert(QStringLiteral("virtual_monitor_size"), true);
+    document.insert(QStringLiteral("display_capabilities"), caps);
+    auto layout = document.value(QStringLiteral("layout")).toObject();
+    auto arrangement = layout.value(QStringLiteral("arrangement")).toObject();
+    const auto legacyRequest = arrangement.value(QStringLiteral("request"));
+    const QString sizedRequest = QStringLiteral("2:3024x1890+0+270:auto@156,3840x2160+3024+0:auto");
+    arrangement.insert(QStringLiteral("sized_request"), sizedRequest);
+    layout.insert(QStringLiteral("arrangement"), arrangement);
+    document.insert(QStringLiteral("layout"), layout);
+
+    NvOutputTopology topology;
+    QVERIFY(NvOutputTopology::fromJson(document, topology));
+    QCOMPARE(topology.arrangementRequest, sizedRequest);
+    QVERIFY(topology.matchesRequestedArrangement(sizedRequest));
+    const auto published = topology.toJson().value(QStringLiteral("layout")).toObject()
+            .value(QStringLiteral("arrangement")).toObject();
+    QCOMPARE(published.value(QStringLiteral("request")), legacyRequest);
+    QCOMPARE(published.value(QStringLiteral("sized_request")).toString(), sizedRequest);
+
+    arrangement.insert(QStringLiteral("sized_request"), QStringLiteral("2:1920x1080+0+0:auto@156"));
+    layout.insert(QStringLiteral("arrangement"), arrangement);
+    document.insert(QStringLiteral("layout"), layout);
+    QVERIFY(!NvOutputTopology::fromJson(document, topology));
 }
 
 void TestOutputTopology::parsesDisplayArrangementVector()

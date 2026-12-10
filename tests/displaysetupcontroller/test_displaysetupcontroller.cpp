@@ -15,6 +15,7 @@
 #include "backend/remotestreamsetup.h"
 #include "backend/remotedisplaysetup.h"
 #include <QJsonDocument>
+#include <QLocale>
 #include "streaming/video/decodercaps.h"
 #include "streaming/macdisplayinfo.h"
 namespace {
@@ -85,7 +86,8 @@ class Probe:public QObject {
  QList<QQuickItem*> geometryFields() const {
   QList<QQuickItem*> fields;
   std::function<void(QQuickItem*)> walk=[&](QQuickItem* item){
-   if(item->property("validator").isValid() && item->property("text").isValid())fields<<item;
+   if(item->objectName()!="virtualMonitorDiagonal" && item->property("validator").isValid() &&
+      item->property("text").isValid())fields<<item;
    for(auto* child:item->childItems())walk(child);
   };walk(dialog->property("contentItem").value<QQuickItem*>());return fields;
  }
@@ -188,11 +190,7 @@ private slots:
  }
  void advancedFocusedEditsSaveAtomically(){
   QVERIFY(dialog->setProperty("page",1));QTest::qWait(50);
-  QList<QObject*> fields;
-  std::function<void(QQuickItem*)> walk=[&](QQuickItem* item){
-   if(item->property("validator").isValid() && item->property("text").isValid()) fields<<item;
-   for(auto* child:item->childItems())walk(child);
-  };walk(dialog->property("contentItem").value<QQuickItem*>());
+  const auto fields=geometryFields();
   QCOMPARE(fields.size(),4);
   fields[0]->setProperty("text","1920");fields[1]->setProperty("text","1080");
   qobject_cast<QQuickItem*>(fields[1])->forceActiveFocus();
@@ -201,6 +199,28 @@ private slots:
   controller->begin("workstation.example.test","Workstation","");
   QCOMPARE(controller->monitors().first().toMap().value("width").toInt(),1920);
   QCOMPARE(controller->monitors().first().toMap().value("height").toInt(),1080);
+ }
+ void advancedVirtualDiagonalSavesAndResets(){
+  const auto openAdvanced = [&] {
+   return QMetaObject::invokeMethod(dialog,"openFor",Q_ARG(QVariant,QVariant("workstation.example.test")),
+       Q_ARG(QVariant,QVariant("Workstation")),Q_ARG(QVariant,QVariant("")),
+       Q_ARG(QVariant,QVariant(false)),Q_ARG(QVariant,QVariant(1)));
+  };
+  QVERIFY(openAdvanced());
+  QTRY_VERIFY(visualItem("virtualMonitorDiagonal"));
+  auto* diagonal=visualItem("virtualMonitorDiagonal");
+  QCOMPARE(diagonal->property("text").toString(),QString());
+  diagonal->setProperty("text",QLocale().toString(15.6,'f',1));
+  diagonal->forceActiveFocus();
+  QVERIFY(QMetaObject::invokeMethod(dialog,"save"));
+  QVERIFY(openAdvanced());
+  QTRY_VERIFY(visualItem("virtualMonitorDiagonal"));
+  QCOMPARE(visualItem("virtualMonitorDiagonal")->property("text").toString(),QLocale().toString(15.6,'f',1));
+  QCOMPARE(controller->monitors().first().toMap().value("diagonalTenths").toInt(),156);
+  visualItem("virtualMonitorDiagonal")->setProperty("text","");
+  QVERIFY(QMetaObject::invokeMethod(dialog,"save"));
+  QVERIFY(openAdvanced());
+  QCOMPARE(controller->monitors().first().toMap().value("diagonalTenths").toInt(),0);
  }
  void invalidGeometryDoesNotPartiallySave(){
   auto before=controller->monitors();
@@ -268,11 +288,7 @@ private slots:
  }
  void invalidFormKeepsEditsAndCanBeCorrected(){
   dialog->setProperty("page",1);QTest::qWait(50);
-  QList<QQuickItem*> fields;
-  std::function<void(QQuickItem*)> walk=[&](QQuickItem* item){
-   if(item->property("validator").isValid() && item->property("text").isValid())fields<<item;
-   for(auto* child:item->childItems())walk(child);
-  };walk(dialog->property("contentItem").value<QQuickItem*>());
+  const auto fields=geometryFields();
   QCOMPARE(fields.size(),4);
   fields[0]->setProperty("text","1920");fields[1]->setProperty("text","1079");
   QMetaObject::invokeMethod(fields[1],"textEdited");

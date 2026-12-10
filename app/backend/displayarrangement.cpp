@@ -195,6 +195,11 @@ bool Capabilities::fromJson(const QJsonObject& object, Capabilities& result, QSt
         return fail(error, "Invalid display capabilities limits");
     }
     parsed.packedCapture = object.value(QStringLiteral("packed_capture")).toBool();
+    const QJsonValue virtualMonitorSize = object.value(QStringLiteral("virtual_monitor_size"));
+    if (!virtualMonitorSize.isUndefined() && !virtualMonitorSize.isBool()) {
+        return fail(error, "Invalid virtual monitor size support");
+    }
+    parsed.virtualMonitorSize = virtualMonitorSize.toBool();
     const QJsonValue limitsValue = object.value(QStringLiteral("output_limits"));
     if (!limitsValue.isObject()) return fail(error, "Invalid display output limits");
     const QJsonObject limits = limitsValue.toObject();
@@ -295,7 +300,7 @@ QJsonObject Capabilities::toJson() const
             {QStringLiteral("qualified_width"), entry.value().qualified.width()},
             {QStringLiteral("qualified_height"), entry.value().qualified.height()}});
     }
-    return {
+    QJsonObject result {
         {QStringLiteral("version"), version},
         {QStringLiteral("fingerprint"), fingerprint},
         {QStringLiteral("max_outputs"), maxOutputs},
@@ -310,6 +315,8 @@ QJsonObject Capabilities::toJson() const
         {QStringLiteral("physical_outputs"), outputs},
         {QStringLiteral("encoding_limits"), encoding},
     };
+    if (virtualMonitorSize) result.insert(QStringLiteral("virtual_monitor_size"), true);
+    return result;
 }
 
 Capabilities Capabilities::fleetDefault()
@@ -348,11 +355,17 @@ Capabilities Capabilities::fleetDefault()
 QString serialize(const QVector<Entry>& entries)
 {
     QStringList parts;
+    bool sized = false;
     for (const Entry& entry : entries) {
-        parts.append(QStringLiteral("%1x%2+%3+%4:%5").arg(entry.rect.width()).arg(entry.rect.height())
-                     .arg(entry.rect.x()).arg(entry.rect.y()).arg(preferenceName(entry.preference)));
+        QString part = QStringLiteral("%1x%2+%3+%4:%5").arg(entry.rect.width()).arg(entry.rect.height())
+                .arg(entry.rect.x()).arg(entry.rect.y()).arg(preferenceName(entry.preference));
+        if (entry.diagonalTenths != 0) {
+            part += QStringLiteral("@%1").arg(entry.diagonalTenths);
+            sized = true;
+        }
+        parts.append(part);
     }
-    return QStringLiteral("1:") + parts.join(QLatin1Char(','));
+    return (sized ? QStringLiteral("2:") : QStringLiteral("1:")) + parts.join(QLatin1Char(','));
 }
 
 QSize boundingSize(const QVector<Entry>& entries)
@@ -377,16 +390,23 @@ struct RawEntry
     qint64 x = 0;
     qint64 y = 0;
     Preference preference = Preference::Auto;
+    int diagonalTenths = 0;
 };
 
 QString serializeRaw(const QVector<RawEntry>& entries)
 {
     QStringList parts;
+    bool sized = false;
     for (const RawEntry& entry : entries) {
-        parts.append(QStringLiteral("%1x%2+%3+%4:%5").arg(entry.width).arg(entry.height)
-                     .arg(entry.x).arg(entry.y).arg(preferenceName(entry.preference)));
+        QString part = QStringLiteral("%1x%2+%3+%4:%5").arg(entry.width).arg(entry.height)
+                .arg(entry.x).arg(entry.y).arg(preferenceName(entry.preference));
+        if (entry.diagonalTenths != 0) {
+            part += QStringLiteral("@%1").arg(entry.diagonalTenths);
+            sized = true;
+        }
+        parts.append(part);
     }
-    return QStringLiteral("1:") + parts.join(QLatin1Char(','));
+    return (sized ? QStringLiteral("2:") : QStringLiteral("1:")) + parts.join(QLatin1Char(','));
 }
 
 // Checks 1-6.
@@ -396,12 +416,13 @@ QString parseRaw(const QString& request, QVector<RawEntry>& entries)
     // 1. Length.
     const QByteArray bytes = request.toUtf8();
     if (bytes.isEmpty() || bytes.size() > MaximumRequestBytes) return QStringLiteral("malformed");
-    // 2. Grammar: "1:" entry ("," entry)*, entry := D "x" D "+" D "+" D ":" preference.
-    if (!bytes.startsWith("1:")) return QStringLiteral("malformed");
+    const bool sized = bytes.startsWith("2:");
+    if (!sized && !bytes.startsWith("1:")) return QStringLiteral("malformed");
     struct Raw
     {
         QByteArray numbers[4];
         QByteArray preference;
+        QByteArray diagonal;
     };
     QVector<Raw> raws;
     int position = 2;
@@ -428,12 +449,24 @@ QString parseRaw(const QString& request, QVector<RawEntry>& entries)
         if (raw.preference != "auto" && raw.preference != "physical" && raw.preference != "virtual") {
             return QStringLiteral("malformed");
         }
+        if (position < bytes.size() && bytes.at(position) == '@') {
+            ++position;
+            if (!sized || raw.preference == "physical" || !digits(raw.diagonal)) return QStringLiteral("malformed");
+            bool ok = false;
+            const int diagonal = raw.diagonal.toInt(&ok);
+            if (!ok || diagonal < MinimumDiagonalTenths || diagonal > MaximumDiagonalTenths) {
+                return QStringLiteral("malformed");
+            }
+        }
         raws.append(raw);
         if (position == bytes.size()) break;
         if (!expect(',')) return QStringLiteral("malformed");
     }
     // 3. Count.
     if (raws.size() > MaximumEntries) return QStringLiteral("too_many_displays");
+    if (sized && std::none_of(raws.begin(), raws.end(), [](const Raw& raw) { return !raw.diagonal.isEmpty(); })) {
+        return QStringLiteral("malformed");
+    }
     // 4. Canonical form: no leading zeros (a lone "0" is canonical), and a
     // value that fits a signed 32-bit integer (anything larger has no
     // canonical form).
@@ -454,6 +487,7 @@ QString parseRaw(const QString& request, QVector<RawEntry>& entries)
         entry.x = values[2];
         entry.y = values[3];
         preferenceFromName(QString::fromLatin1(raw.preference), entry.preference);
+        entry.diagonalTenths = raw.diagonal.toInt();
         parsed.append(entry);
     }
     if (serializeRaw(parsed) != request) return QStringLiteral("not_canonical");
@@ -478,6 +512,7 @@ QString checkRaw(const QVector<RawEntry>& entries, const Capabilities& caps)
 {
     // 7. Per-entry limits, in entry order.
     for (const RawEntry& entry : entries) {
+        if (entry.diagonalTenths != 0 && !caps.virtualMonitorSize) return QStringLiteral("not_negotiated");
         if (entry.width < caps.minOutput.width() || entry.height < caps.minOutput.height()) {
             return QStringLiteral("output_too_small");
         }
@@ -519,6 +554,7 @@ QVector<Entry> toEntries(const QVector<RawEntry>& raws)
         Entry entry;
         entry.rect = QRect(int(raw.x), int(raw.y), int(raw.width), int(raw.height));
         entry.preference = raw.preference;
+        entry.diagonalTenths = raw.diagonalTenths;
         entries.append(entry);
     }
     return entries;

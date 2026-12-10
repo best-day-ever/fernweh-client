@@ -389,9 +389,10 @@ QVector<QPoint> manualPositions(const Plan& plan, const QVector<int>& included, 
 void planArrangement(Plan& plan, const QVector<NvClientDisplay>& displays, int primary, const HostInfo& host,
                      const Limits& limits, const DisplayProfile::Profile& profile)
 {
-    const DisplayArrangement::Capabilities caps = host.capabilities.valid ?
+    DisplayArrangement::Capabilities caps = host.capabilities.valid ?
                 host.capabilities : DisplayArrangement::Capabilities::fleetDefault();
     plan.backingExpected = !host.capabilities.valid;
+    if (host.unknownHost()) caps.virtualMonitorSize = true;
 
     // Which monitors: every one that is on, above the host's output budget
     // the primary and its nearest neighbours.
@@ -541,6 +542,9 @@ void planArrangement(Plan& plan, const QVector<NvClientDisplay>& displays, int p
         DisplayArrangement::Entry entry;
         entry.rect = QRect(output.position, output.size);
         DisplayArrangement::preferenceFromName(output.preference, entry.preference);
+        if (caps.virtualMonitorSize && entry.preference != DisplayArrangement::Preference::Physical) {
+            entry.diagonalTenths = output.diagonalTenths;
+        }
         request.append(entry);
     }
     plan.arrangement = DisplayArrangement::serialize(request);
@@ -840,6 +844,7 @@ Plan plan(const QVector<NvClientDisplay>& displays, const DisplayProfile::Profil
         output.on = choice == nullptr || choice->on;
         output.sizeChoice = choice != nullptr ? DisplayProfile::sizeText(*choice) : QStringLiteral("exact");
         output.preference = choice != nullptr ? choice->backing : QStringLiteral("auto");
+        output.diagonalTenths = choice != nullptr ? choice->diagonalTenths : 0;
         output.sizeOptions = sizeOptions(output, caps);
         result.outputs.append(output);
     }
