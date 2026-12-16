@@ -10,6 +10,48 @@ namespace PlankHostRecovery {
 constexpr quint64 SilenceMs = 3000;
 constexpr quint64 ProbeIntervalMs = 1000;
 
+// One timer per negotiated stream. Rebuilding the decoder must not extend
+// the wait, and a static desktop after the first picture is always valid.
+class FirstPicture {
+public:
+    enum class Action { None, RequestKeyframe, Presented, Timeout };
+    static constexpr quint64 TimeoutMs = 15000;
+    static constexpr quint64 StallGapMs = 5000;
+
+    Action poll(quint64 now, bool visible, bool presented) {
+        if (m_Done) return Action::None;
+        if (presented) {
+            m_Done = true;
+            return Action::Presented;
+        }
+        // A sleeping laptop or suspended process cannot observe presentation.
+        // Keep the time already spent waiting, but exclude the scheduling gap.
+        if (visible && m_Visible && now >= m_Previous && now - m_Previous < StallGapMs)
+            m_Elapsed += now - m_Previous;
+        m_Visible = visible;
+        m_Previous = now;
+        if (!visible) return Action::None;
+        if (m_Elapsed >= TimeoutMs) {
+            m_Done = true;
+            return Action::Timeout;
+        }
+        if (!m_Requested && m_Elapsed >= SilenceMs) {
+            m_Requested = true;
+            return Action::RequestKeyframe;
+        }
+        return Action::None;
+    }
+
+    bool awaitingVideo() const { return m_Requested && !m_Done; }
+    bool done() const { return m_Done; }
+private:
+    quint64 m_Previous = 0;
+    quint64 m_Elapsed = 0;
+    bool m_Visible = false;
+    bool m_Requested = false;
+    bool m_Done = false;
+};
+
 inline QString canonicalInstance(const QString& value)
 {
     const QUuid id(value);

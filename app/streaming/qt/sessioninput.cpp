@@ -494,7 +494,9 @@ void QtSessionInput::wheel(QPointF position, QPoint angleDelta, QPoint pixelDelt
 void QtSessionInput::key(quint32 scan, int key, bool down, bool repeat, Qt::KeyboardModifiers modifiers)
 {
     if (repeat) return; // repeat is generated on the Host, as in the ordinary Client
-    if (!down && m_ShortcutKeys.remove(scan)) return;
+    // A local shortcut can move focus before its key-up arrives. A new
+    // non-repeat press starts a new pair, even on the same physical key.
+    if (m_ShortcutKeys.remove(scan) && !down) return;
     if (down && m_Enabled) {
         const int shortcut = qtSessionShortcut(scan, key, modifiers);
         if (shortcut) {

@@ -36,6 +36,7 @@ public:
     void stop();
 
 signals:
+    void liveFrameDelivered();
     void deviceReady(bool available, QString reason);
     void presentationFailed(QString reason);
 

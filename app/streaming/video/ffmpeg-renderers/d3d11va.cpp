@@ -25,67 +25,6 @@ typedef struct _VERTEX
     float tu, tv;
 } VERTEX, *PVERTEX;
 
-#define CSC_MATRIX_RAW_ELEMENT_COUNT 9
-#define CSC_MATRIX_PACKED_ELEMENT_COUNT 12
-
-static const float k_CscMatrix_Bt601Lim[CSC_MATRIX_RAW_ELEMENT_COUNT] = {
-    1.1644f, 1.1644f, 1.1644f,
-    0.0f, -0.3917f, 2.0172f,
-    1.5960f, -0.8129f, 0.0f,
-};
-static const float k_CscMatrix_Bt601Full[CSC_MATRIX_RAW_ELEMENT_COUNT] = {
-    1.0f, 1.0f, 1.0f,
-    0.0f, -0.3441f, 1.7720f,
-    1.4020f, -0.7141f, 0.0f,
-};
-static const float k_CscMatrix_Bt709Lim[CSC_MATRIX_RAW_ELEMENT_COUNT] = {
-    1.1644f, 1.1644f, 1.1644f,
-    0.0f, -0.2132f, 2.1124f,
-    1.7927f, -0.5329f, 0.0f,
-};
-static const float k_CscMatrix_Bt709Full[CSC_MATRIX_RAW_ELEMENT_COUNT] = {
-    1.0f, 1.0f, 1.0f,
-    0.0f, -0.1873f, 1.8556f,
-    1.5748f, -0.4681f, 0.0f,
-};
-static const float k_CscMatrix_Bt2020Lim[CSC_MATRIX_RAW_ELEMENT_COUNT] = {
-    1.1644f, 1.1644f, 1.1644f,
-    0.0f, -0.1874f, 2.1418f,
-    1.6781f, -0.6505f, 0.0f,
-};
-static const float k_CscMatrix_Bt2020Full[CSC_MATRIX_RAW_ELEMENT_COUNT] = {
-    1.0f, 1.0f, 1.0f,
-    0.0f, -0.1646f, 1.8814f,
-    1.4746f, -0.5714f, 0.0f,
-};
-
-#define OFFSETS_ELEMENT_COUNT 3
-
-static const float k_Offsets_Lim[OFFSETS_ELEMENT_COUNT] = { 16.0f / 255.0f, 128.0f / 255.0f, 128.0f / 255.0f };
-static const float k_Offsets_Full[OFFSETS_ELEMENT_COUNT] = { 0.0f, 128.0f / 255.0f, 128.0f / 255.0f };
-
-typedef struct _CSC_CONST_BUF
-{
-    // CscMatrix value from above but packed appropriately
-    float cscMatrix[CSC_MATRIX_PACKED_ELEMENT_COUNT];
-
-    // YUV offset values from above
-    float offsets[OFFSETS_ELEMENT_COUNT];
-
-    // Padding float to be a multiple of 16 bytes
-    float padding;
-} CSC_CONST_BUF, *PCSC_CONST_BUF;
-static_assert(sizeof(CSC_CONST_BUF) % 16 == 0, "Constant buffer sizes must be a multiple of 16");
-
-static const std::array<const char*, D3D11VARenderer::PixelShaders::_COUNT> k_VideoShaderNames =
-{
-    "d3d11_genyuv_pixel.fxc",
-    "d3d11_bt601lim_pixel.fxc",
-    "d3d11_bt2020lim_pixel.fxc",
-    "d3d11_ayuv_pixel.fxc",
-    "d3d11_y410_pixel.fxc",
-};
-
 D3D11VARenderer::D3D11VARenderer(int decoderSelectionPass)
     : m_DecoderSelectionPass(decoderSelectionPass),
       m_DevicesWithFL11Support(0),
@@ -110,6 +49,7 @@ D3D11VARenderer::~D3D11VARenderer()
     SDL_DestroyMutex(m_ContextLock);
 
     m_VideoVertexBuffer.Reset();
+    m_VideoConstants.Reset();
     for (auto& shader : m_VideoPixelShaders) {
         shader.Reset();
     }
@@ -387,8 +327,11 @@ bool D3D11VARenderer::initialize(PDECODER_PARAMETERS params)
     // causes performance issues (buffer starvation) on AMD GPUs.
     swapChainDesc.BufferCount = 3 + 1 + 1;
 
-    // Use the current window size as the swapchain size
-    SDL_GetWindowSize(params->window, (int*)&swapChainDesc.Width, (int*)&swapChainDesc.Height);
+    int drawableWidth = 0, drawableHeight = 0;
+    if (!SDL_GetWindowSizeInPixels(params->window, &drawableWidth, &drawableHeight) ||
+            drawableWidth <= 0 || drawableHeight <= 0) return false;
+    swapChainDesc.Width = static_cast<UINT>(drawableWidth);
+    swapChainDesc.Height = static_cast<UINT>(drawableHeight);
 
     m_DisplayWidth = swapChainDesc.Width;
     m_DisplayHeight = swapChainDesc.Height;
@@ -604,6 +547,13 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
     // access from inside FFmpeg's decoding code
     lockContext(this);
 
+    if (!bindColorConversion(frame)) {
+        unlockContext(this);
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "D3D11 frame does not match the negotiated color format");
+        Session::requestSessionQuit(SessionDiagnostics::End::FrameFormatChanged);
+        return;
+    }
+
     // Clear the back buffer
     const float clearColor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     m_DeviceContext->ClearRenderTargetView(m_RenderTargetView.Get(), clearColor);
@@ -665,9 +615,10 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
                      m_Presentation.lastResult());
 
         // The card may have been removed or crashed. Reset the decoder.
-        SDL_Event event;
-        event.type = SDL_EVENT_RENDER_DEVICE_RESET;
-        if (SDL_PushEvent(&event)) m_Presentation.resetQueued();
+        if (Session::get()) {
+            Session::requestDecoderReset();
+            m_Presentation.resetQueued();
+        }
         return;
     }
 }
@@ -711,107 +662,65 @@ void D3D11VARenderer::renderOverlay(Overlay::OverlayType type)
     m_DeviceContext->DrawIndexed(6, 0, 0);
 }
 
-void D3D11VARenderer::bindColorConversion(AVFrame* frame)
+bool D3D11VARenderer::bindColorConversion(AVFrame* frame)
 {
-    bool fullRange = isFrameFullRange(frame);
-    int colorspace = getFrameColorspace(frame);
-    bool yuv444 = (m_DecoderParams.videoFormat & VIDEO_FORMAT_MASK_YUV444);
-
-    // We have purpose-built shaders for the common Rec 601 (SDR) and Rec 2020 (HDR) YUV 4:2:0 cases
-    if (!yuv444 && !fullRange && colorspace == COLORSPACE_REC_601) {
-        m_DeviceContext->PSSetShader(m_VideoPixelShaders[PixelShaders::BT_601_LIMITED_YUV_420].Get(), nullptr, 0);
-    }
-    else if (!yuv444 && !fullRange && colorspace == COLORSPACE_REC_2020) {
-        m_DeviceContext->PSSetShader(m_VideoPixelShaders[PixelShaders::BT_2020_LIMITED_YUV_420].Get(), nullptr, 0);
-    }
-    else {
-        if (yuv444) {
-            // We'll need to use one of the 4:4:4 shaders for this pixel format
-            switch (m_TextureFormat)
-            {
-            case DXGI_FORMAT_AYUV:
-                m_DeviceContext->PSSetShader(m_VideoPixelShaders[PixelShaders::GENERIC_AYUV].Get(), nullptr, 0);
-                break;
-            case DXGI_FORMAT_Y410:
-                m_DeviceContext->PSSetShader(m_VideoPixelShaders[PixelShaders::GENERIC_Y410].Get(), nullptr, 0);
-                break;
-            default:
-                SDL_assert(false);
-            }
-        }
-        else {
-            // We'll need to use the generic 4:2:0 shader for this colorspace and color range combo
-            m_DeviceContext->PSSetShader(m_VideoPixelShaders[PixelShaders::GENERIC_YUV_420].Get(), nullptr, 0);
-        }
-
-        // If nothing has changed since last frame, we're done
-        if (colorspace == m_LastColorSpace && fullRange == m_LastFullRange) {
-            return;
-        }
-
-        if (!yuv444) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "Falling back to generic video pixel shader for %d (%s range)",
-                        colorspace,
-                        fullRange ? "full" : "limited");
-        }
-
-        D3D11_BUFFER_DESC constDesc = {};
-        constDesc.ByteWidth = sizeof(CSC_CONST_BUF);
-        constDesc.Usage = D3D11_USAGE_IMMUTABLE;
-        constDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-        constDesc.CPUAccessFlags = 0;
-        constDesc.MiscFlags = 0;
-
-        CSC_CONST_BUF constBuf = {};
-        const float* rawCscMatrix;
-        switch (colorspace) {
-        case COLORSPACE_REC_601:
-            rawCscMatrix = fullRange ? k_CscMatrix_Bt601Full : k_CscMatrix_Bt601Lim;
-            break;
-        case COLORSPACE_REC_709:
-            rawCscMatrix = fullRange ? k_CscMatrix_Bt709Full : k_CscMatrix_Bt709Lim;
-            break;
-        case COLORSPACE_REC_2020:
-            rawCscMatrix = fullRange ? k_CscMatrix_Bt2020Full : k_CscMatrix_Bt2020Lim;
-            break;
-        default:
-            SDL_assert(false);
-            return;
-        }
-
-        // We need to adjust our raw CSC matrix to be column-major and with float3 vectors
-        // padded with a float in between each of them to adhere to HLSL requirements.
-        for (int i = 0; i < 3; i++) {
-            for (int j = 0; j < 3; j++) {
-                constBuf.cscMatrix[i * 4 + j] = rawCscMatrix[j * 3 + i];
-            }
-        }
-
-        // No adjustments are needed to the float[3] array of offsets, so it can just
-        // be copied with memcpy().
-        memcpy(constBuf.offsets,
-               fullRange ? k_Offsets_Full : k_Offsets_Lim,
-               sizeof(constBuf.offsets));
-
-        D3D11_SUBRESOURCE_DATA constData = {};
-        constData.pSysMem = &constBuf;
-
-        ComPtr<ID3D11Buffer> constantBuffer;
-        HRESULT hr = m_Device->CreateBuffer(&constDesc, &constData, &constantBuffer);
-        if (SUCCEEDED(hr)) {
-            m_DeviceContext->PSSetConstantBuffers(1, 1, constantBuffer.GetAddressOf());
-        }
-        else {
-            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                         "ID3D11Device::CreateBuffer() failed: %x",
-                         hr);
-            return;
-        }
+    using namespace D3D11Video;
+    Shader shader;
+    switch (m_TextureFormat) {
+    case DXGI_FORMAT_NV12:
+    case DXGI_FORMAT_P010: shader = Yuv420; break;
+    case DXGI_FORMAT_AYUV: shader = Ayuv; break;
+    case DXGI_FORMAT_Y410: shader = Y410; break;
+    default: return false;
     }
 
+    // Overlays replace the pixel shader, but leave the constant buffer bound.
+    m_DeviceContext->PSSetShader(m_VideoPixelShaders[shader].Get(), nullptr, 0);
+    const int colorspace = getFrameColorspace(frame);
+    const bool fullRange = isFrameFullRange(frame);
+    // Missing color metadata normally falls back to Rec.601 limited. That
+    // fallback would corrupt identity-mapped desktop pixels.
+    if (m_DecoderParams.enableIdentityGbr != (colorspace == COLORSPACE_IDENTITY_GBR)) return false;
+    if (colorspace == m_LastColorSpace && fullRange == m_LastFullRange &&
+            frame->chroma_location == m_LastChromaLocation) {
+        return true;
+    }
+
+    ColorSpace space;
+    switch (colorspace) {
+    case COLORSPACE_REC_601: space = ColorSpace::Bt601; break;
+    case COLORSPACE_REC_709: space = ColorSpace::Bt709; break;
+    case COLORSPACE_REC_2020: space = ColorSpace::Bt2020; break;
+    case COLORSPACE_IDENTITY_GBR:
+        if (!fullRange || shader == Yuv420) return false;
+        space = ColorSpace::IdentityGbr;
+        break;
+    default: return false;
+    }
+
+    const bool tenBit = m_TextureFormat == DXGI_FORMAT_P010 || m_TextureFormat == DXGI_FORMAT_Y410;
+    auto constants = conversion(space, fullRange, tenBit, shader);
+    if (shader == Yuv420) {
+        float x = 0.5f, y = 0.0f;
+        switch (frame->chroma_location) {
+        case AVCHROMA_LOC_CENTER: x = 0.0f; break;
+        case AVCHROMA_LOC_TOPLEFT: y = 0.5f; break;
+        case AVCHROMA_LOC_TOP: x = 0.0f; y = 0.5f; break;
+        case AVCHROMA_LOC_BOTTOMLEFT: y = -0.5f; break;
+        case AVCHROMA_LOC_BOTTOM: x = 0.0f; y = -0.5f; break;
+        default: break; // Left-cosited, including unspecified streams.
+        }
+        const int alignment = m_BindDecoderOutputTextures ? m_TextureAlignment : 1;
+        const int width = m_DecoderParams.width, height = m_DecoderParams.height;
+        setChromaBounds(constants, width, height, FFALIGN(width, alignment), FFALIGN(height, alignment), x, y);
+    }
+
+    m_DeviceContext->UpdateSubresource(m_VideoConstants.Get(), 0, nullptr, &constants, 0, 0);
+    m_DeviceContext->PSSetConstantBuffers(bufferSlot, 1, m_VideoConstants.GetAddressOf());
     m_LastColorSpace = colorspace;
     m_LastFullRange = fullRange;
+    m_LastChromaLocation = frame->chroma_location;
+    return true;
 }
 
 void D3D11VARenderer::renderVideo(AVFrame* frame)
@@ -869,9 +778,6 @@ void D3D11VARenderer::renderVideo(AVFrame* frame)
         // SRV 0 is always mapped to the video texture
         srvIndex = 0;
     }
-
-    // Bind our CSC shader (and constant buffer, if required)
-    bindColorConversion(frame);
 
     // Bind SRVs for this frame
     ID3D11ShaderResourceView* frameSrvs[] = { m_VideoTextureResourceViews[srvIndex][0].Get(), m_VideoTextureResourceViews[srvIndex][1].Get() };
@@ -1249,15 +1155,34 @@ bool D3D11VARenderer::setupRenderingResources()
         }
     }
 
-    for (int i = 0; i < PixelShaders::_COUNT; i++)
+    for (size_t i = 0; i < D3D11Video::shaderNames.size(); ++i)
     {
-        QByteArray videoPixelShaderBytecode = Path::readDataFile(k_VideoShaderNames[i]);
+        const auto* name = D3D11Video::shaderNames[i];
+        const auto videoPixelShaderBytecode = Path::readDataFile(name);
+        if (videoPixelShaderBytecode.isEmpty()) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Missing D3D11 video shader: %s", name);
+            return false;
+        }
 
         hr = m_Device->CreatePixelShader(videoPixelShaderBytecode.constData(), videoPixelShaderBytecode.length(), nullptr, &m_VideoPixelShaders[i]);
         if (FAILED(hr)) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                          "ID3D11Device::CreatePixelShader() failed: %x",
                          hr);
+            return false;
+        }
+    }
+
+    // Fail during renderer selection if the device cannot allocate b0.
+    // Live frames only update it when the color metadata changes.
+    {
+        D3D11_BUFFER_DESC desc = {};
+        desc.ByteWidth = sizeof(D3D11Video::Constants);
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        hr = m_Device->CreateBuffer(&desc, nullptr, &m_VideoConstants);
+        if (FAILED(hr)) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "D3D11 color buffer creation failed: %x", hr);
             return false;
         }
     }
@@ -1378,38 +1303,6 @@ bool D3D11VARenderer::setupRenderingResources()
 
         hr = m_Device->CreateBuffer(&vbDesc, &vbData, &m_VideoVertexBuffer);
         if (FAILED(hr)) {
-            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                         "ID3D11Device::CreateBuffer() failed: %x",
-                         hr);
-            return false;
-        }
-    }
-
-    // Create our fixed constant buffer to limit chroma texcoords and avoid sampling from alignment texels.
-    {
-        D3D11_BUFFER_DESC constDesc = {};
-        constDesc.ByteWidth = sizeof(CSC_CONST_BUF);
-        constDesc.Usage = D3D11_USAGE_IMMUTABLE;
-        constDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-        constDesc.CPUAccessFlags = 0;
-        constDesc.MiscFlags = 0;
-
-        int textureWidth = m_BindDecoderOutputTextures ? FFALIGN(m_DecoderParams.width, m_TextureAlignment) : m_DecoderParams.width;
-        int textureHeight = m_BindDecoderOutputTextures ? FFALIGN(m_DecoderParams.height, m_TextureAlignment) : m_DecoderParams.height;
-
-        float chromaUVMax[3] = {};
-        chromaUVMax[0] = m_DecoderParams.width != textureWidth ? ((float)(m_DecoderParams.width - 1) / textureWidth) : 1.0f;
-        chromaUVMax[1] = m_DecoderParams.height != textureHeight ? ((float)(m_DecoderParams.height - 1) / textureHeight) : 1.0f;
-
-        D3D11_SUBRESOURCE_DATA constData = {};
-        constData.pSysMem = chromaUVMax;
-
-        ComPtr<ID3D11Buffer> constantBuffer;
-        HRESULT hr = m_Device->CreateBuffer(&constDesc, &constData, &constantBuffer);
-        if (SUCCEEDED(hr)) {
-            m_DeviceContext->PSSetConstantBuffers(0, 1, constantBuffer.GetAddressOf());
-        }
-        else {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                          "ID3D11Device::CreateBuffer() failed: %x",
                          hr);

@@ -22,7 +22,6 @@
 #include "streaming/plankdisplaymode.h"
 #include "streaming/planktoolbar.h"
 #include "backend/clientinstances.h"
-#include "streaming/planksessionevents.h"
 #include "streaming/input/plankmousemotion.h"
 #include "streaming/input/penmetrics.h"
 #include "streaming/streamutils.h"
@@ -84,20 +83,10 @@ using PlatformFileClipboard = MacFileClipboard;
 
 
 #define SDL_CODE_FLUSH_WINDOW_EVENT_BARRIER 100
-#define SDL_CODE_PLANK_RECONNECT 105
-#define SDL_CODE_PLANK_BITRATE_APPLIED 106
-#define SDL_CODE_PLANK_CURSOR 107
-#define SDL_CODE_PLANK_TABLET_CURSOR 108
-#define SDL_CODE_PLANK_CURSOR_POSITION 109
-#define SDL_CODE_PLANK_REPLANK_COMPLETE 110
 #define SDL_CODE_PLANK_CLIPBOARD 111
 #define SDL_CODE_PLANK_CLIPBOARD_POLL 112
 #define SDL_CODE_PLANK_FILE_CLIPBOARD_READY 113
 #define SDL_CODE_PLANK_FILE_CLIPBOARD_PUBLISH 114
-#define SDL_CODE_PLANK_DECODED_FRAME_SIZE 115
-#define SDL_CODE_PLANK_APPLY_SCREENS 116
-#define SDL_CODE_PLANK_COLLABORATION_PERMISSION 117
-#define SDL_CODE_PLANK_POINTER_CAPTURE 118
 
 #include <QtEndian>
 #include <QCoreApplication>
@@ -190,7 +179,6 @@ void Session::clConnectionTerminated(int errorCode)
         s_ActiveSession->m_Diagnostics.end(SessionDiagnostics::End::SessionTakenOver, errorCode);
         s_ActiveSession->m_CanReconnect.store(false);
         s_ActiveSession->m_Lifecycle.stop();
-        s_ActiveSession->m_UnexpectedTermination = false;
         emit s_ActiveSession->displayLaunchError(
                     tr("This BDE fernweh session was transferred to another client."));
 
@@ -198,65 +186,48 @@ void Session::clConnectionTerminated(int errorCode)
         return;
     }
 
-    if (s_ActiveSession->m_Computer->plankAuthentication &&
-            s_ActiveSession->m_CanReconnect.load() &&
-            s_ActiveSession->m_Lifecycle.requestRecovery()) {
+    const auto loss = s_ActiveSession->m_Lifecycle.connectionLost(
+                s_ActiveSession->m_Computer->plankAuthentication && s_ActiveSession->m_CanReconnect.load());
+    if (loss == PlankSessionLifecycle::Loss::Reconnect) {
         qWarning("PLANK transport ended (%d); starting responsive reconnect",
                     errorCode);
 #ifdef PLANK_QT_SESSION
         emit s_ActiveSession->qtReconnectRequested();
 #else
-        s_ActiveSession->m_ReconnectRequested.store(true);
-        SDL_Event event {};
-        event.type = SDL_EVENT_USER;
-        event.user.code = SDL_CODE_PLANK_RECONNECT;
-        SDL_PushEvent(&event);
+        s_ActiveSession->m_ControlEvents.reconnect.post();
 #endif
         return;
     }
 
-    // The early worker probe and transport termination can arrive together.
-    // A queued reconnect is already owned by the Qt session worker, just like a
-    // running one; duplicate callbacks must not enqueue a fatal quit.
-    if (s_ActiveSession->m_Lifecycle.recoveryPending()) {
-        qWarning("PLANK reconnect attempt ended: %d", errorCode);
-        return;
-    }
+    if (loss == PlankSessionLifecycle::Loss::Ignore) return;
 
     s_ActiveSession->m_Diagnostics.end(SessionDiagnostics::End::ConnectionTerminated, errorCode);
-    // Display the termination dialog if this was not intended
     switch (errorCode) {
     case ML_ERROR_GRACEFUL_TERMINATION:
         break;
 
     case ML_ERROR_NO_VIDEO_TRAFFIC:
-        s_ActiveSession->m_UnexpectedTermination = true;
-
         emit s_ActiveSession->displayLaunchError(tr("No video received from host.") + "\n\n"+
                                                  tr("Check your firewall rules for UDP port %1.")
                                                  .arg(s_ActiveSession->m_Computer->activeAddress.port()));
         break;
 
     case ML_ERROR_NO_VIDEO_FRAME:
-        s_ActiveSession->m_UnexpectedTermination = true;
         emit s_ActiveSession->displayLaunchError(tr("Your network connection isn't performing well. Reduce your video bitrate setting or try a faster connection."));
         break;
 
     case ML_ERROR_PROTECTED_CONTENT:
     case ML_ERROR_UNEXPECTED_EARLY_TERMINATION:
-        s_ActiveSession->m_UnexpectedTermination = true;
         emit s_ActiveSession->displayLaunchError(tr("Something went wrong on your host PC when starting the stream.") + "\n\n" +
                                                  tr("Make sure you don't have any DRM-protected content open on your host PC. You can also try restarting your host PC."));
         break;
 
     case ML_ERROR_FRAME_CONVERSION:
-        s_ActiveSession->m_UnexpectedTermination = true;
         emit s_ActiveSession->displayLaunchError(tr("The host PC reported a fatal video encoding error.") + "\n\n" +
                                                  tr("Try changing the streaming resolution or the Host display resolution."));
         break;
 
     default:
-        s_ActiveSession->m_UnexpectedTermination = true;
 
         // We'll assume large errors are hex values
         bool hexError = qAbs(errorCode) > 1000;
@@ -287,9 +258,7 @@ void Session::requestSessionQuit(SessionDiagnostics::End reason)
 #ifdef PLANK_QT_SESSION
     emit s_ActiveSession->qtQuitRequested();
 #else
-    SDL_Event event {};
-    event.type = SDL_EVENT_QUIT;
-    SDL_PushEvent(&event);
+    s_ActiveSession->m_ControlEvents.quit.post();
 #endif
 }
 
@@ -299,9 +268,7 @@ void Session::requestDecoderReset()
 #ifdef PLANK_QT_SESSION
     emit s_ActiveSession->qtDecoderResetRequested();
 #else
-    SDL_Event event {};
-    event.type = SDL_EVENT_RENDER_DEVICE_RESET;
-    SDL_PushEvent(&event);
+    s_ActiveSession->m_ControlEvents.reset.post();
 #endif
 }
 
@@ -326,7 +293,7 @@ void Session::clConnectionStatusUpdate(int connectionStatus)
         s_ActiveSession->setPlankReconnectStatus("", false);
     }
 #else
-    if (s_ActiveSession->m_Reconnecting.load()) return;
+    if (s_ActiveSession->m_Lifecycle.recoveryPending()) return;
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "Connection status update: %d",
                 connectionStatus);
@@ -365,10 +332,7 @@ void Session::clRawHidControl(const unsigned char* data, unsigned int length)
 void Session::postPointerCaptureEvent()
 {
 #ifndef PLANK_QT_SESSION
-    SDL_Event event {};
-    event.type = SDL_EVENT_USER;
-    event.user.code = SDL_CODE_PLANK_POINTER_CAPTURE;
-    SDL_PushEvent(&event);
+    if (s_ActiveSession) s_ActiveSession->m_ControlEvents.pointer.post();
 #endif
 }
 
@@ -379,18 +343,11 @@ void Session::clVideoBitrateApplied(
         return;
     }
 
-    s_ActiveSession->m_ConfirmedBitrateRequestKbps.store(
-                static_cast<int>(requestedKbps), std::memory_order_relaxed);
-    s_ActiveSession->m_ConfirmedBitrateAppliedKbps.store(
-                static_cast<int>(appliedKbps), std::memory_order_relaxed);
-    s_ActiveSession->m_ConfirmedBitratePeakKbps.store(
-                static_cast<int>(peakKbps), std::memory_order_relaxed);
+    if (!s_ActiveSession->m_BitrateFeedback.confirm({
+            int(requestedKbps), int(appliedKbps), int(peakKbps)})) return;
 
 #ifndef PLANK_QT_SESSION
-    SDL_Event event {};
-    event.type = SDL_EVENT_USER;
-    event.user.code = SDL_CODE_PLANK_BITRATE_APPLIED;
-    SDL_PushEvent(&event);
+    s_ActiveSession->m_ControlEvents.bitrate.post();
 #endif
 }
 
@@ -402,10 +359,7 @@ void Session::clCursorChunk(const unsigned char* data, unsigned int length)
 #else
     s_ActiveSession->m_InputCallbacks.invoke([&](SdlInputHandler& input) {
         if (input.handleRemoteCursorChunk(data, length)) {
-            SDL_Event event {};
-            event.type = SDL_EVENT_USER;
-            event.user.code = SDL_CODE_PLANK_CURSOR;
-            SDL_PushEvent(&event);
+            s_ActiveSession->m_ControlEvents.cursor.post();
         }
     });
 #endif
@@ -419,10 +373,7 @@ void Session::clCursorPosition(const unsigned char* data, unsigned int length)
 #else
     s_ActiveSession->m_InputCallbacks.invoke([&](SdlInputHandler& input) {
         if (input.handleRemoteCursorPosition(data, length)) {
-            SDL_Event event {};
-            event.type = SDL_EVENT_USER;
-            event.user.code = SDL_CODE_PLANK_CURSOR_POSITION;
-            SDL_PushEvent(&event);
+            s_ActiveSession->m_ControlEvents.position.post();
         }
     });
 #endif
@@ -447,18 +398,12 @@ void Session::notifyDecodedFrameSize(int width, int height)
                 (static_cast<std::uint64_t>(width) << 32) |
                 static_cast<std::uint32_t>(height),
                 std::memory_order_relaxed);
-    SDL_Event event = {};
-    event.type = SDL_EVENT_USER;
-    event.user.code = SDL_CODE_PLANK_DECODED_FRAME_SIZE;
-    SDL_PushEvent(&event);
+    session->m_ControlEvents.dimensions.post();
 }
 
 void Session::postTabletCursorActivationEvent()
 {
-    SDL_Event event = {};
-    event.type = SDL_EVENT_USER;
-    event.user.code = SDL_CODE_PLANK_TABLET_CURSOR;
-    SDL_PushEvent(&event);
+    if (s_ActiveSession) s_ActiveSession->m_ControlEvents.tablet.post();
 }
 
 void Session::updateVideoFecLoss(VideoFecLossPercent loss)
@@ -771,7 +716,6 @@ Session::Session(NvComputer* computer, NvApp& app,
       m_App(app),
       m_VideoDecoder(nullptr),
       m_AudioMuted(false),
-      m_UnexpectedTermination(true), // Failure prior to streaming is unexpected
       m_CanReconnect(false),
       m_AsyncConnectionSuccess(false),
       m_OpusDecoder(nullptr),
@@ -1329,7 +1273,7 @@ void Session::stopPlankTransportDataPlane()
 
 void Session::logDiagnosticVideoPipeline() const
 {
-    if (m_Reconnecting.load() || m_ReconnectRequested.load() ||
+    if (!m_Lifecycle.streaming() ||
             m_LastDiagnosticStats.load() == 0 || diagnosticReceivedAgeMs() >= 5000 ||
             diagnosticStatisticsAgeMs() <= 10000) return;
     const auto now = PlankClock::milliseconds();
@@ -1481,6 +1425,8 @@ void Session::plankTransportVideoReceiveLoop()
             continue;
         }
 
+        if (!m_LastPlankVideoReceived.load(std::memory_order_relaxed))
+            qInfo("First video frame received on this connection");
         m_Diagnostics.videoReceived();
         m_LastPlankVideoReceived.store(PlankClock::milliseconds());
         frameFlow.record(ClientFrameFlowTrace::Receive,
@@ -1597,10 +1543,7 @@ void Session::plankTransportDataReceiveLoop()
 #ifdef PLANK_QT_SESSION
                     emit qtCollaborationChanged();
 #else
-                    SDL_Event event {};
-                    event.type = SDL_EVENT_USER;
-                    event.user.code = SDL_CODE_PLANK_COLLABORATION_PERMISSION;
-                    SDL_PushEvent(&event);
+                    m_ControlEvents.permission.post();
 #endif
                 }
                 break;
@@ -1802,6 +1745,11 @@ bool Session::clipboardSyncEnabled() const
             (m_EffectiveFeatureFlags & NvOutputTopology::ClipboardSyncFeature) != 0;
 }
 
+bool Session::clipboardFocused() const
+{
+    return m_Lifecycle.inputReady() && anyPresentationWindowFocused();
+}
+
 void Session::createClipboardSync()
 {
 #ifdef PLANK_TRANSPORT
@@ -1811,7 +1759,7 @@ void Session::createClipboardSync()
                 return plankTransportNativeInputSender(m_PlankTransportEndpoint,
                     PLANK_TRANSPORT_INPUT_CLIPBOARD_OFFER, payload, size) == PLANK_TRANSPORT_OK;
             },
-            [this] { return anyPresentationWindowFocused(); },
+            [this] { return clipboardFocused(); },
             [this] { return clipboardSyncEnabled(); },
             [this] { queueClipboardEvent(SDL_CODE_PLANK_CLIPBOARD); return true; });
     }
@@ -1840,7 +1788,7 @@ void Session::startClipboardSync()
                         return true;
                     }
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
-                    , [this] { return anyPresentationWindowFocused(); }
+                    , [this] { return clipboardFocused(); }
 #endif
                     );
         std::atomic_store(&m_FileClipboard, std::move(files));
@@ -1868,7 +1816,7 @@ void Session::stopClipboardSync()
 #ifdef PLANK_TRANSPORT
 bool Session::deferTextClipboardPasteOnMainThread()
 {
-    if (m_ClipboardSync && clipboardSyncEnabled() && anyPresentationWindowFocused() &&
+    if (m_ClipboardSync && clipboardSyncEnabled() && clipboardFocused() &&
             !m_ClipboardSync->pollLocalClipboardOnMainThread()) {
         m_TextClipboardPastePending = true;
         return true;
@@ -1879,7 +1827,7 @@ bool Session::deferTextClipboardPasteOnMainThread()
 bool Session::beginFileClipboardPasteOnMainThread()
 {
     const auto files = fileClipboard();
-    return files && clipboardSyncEnabled() && anyPresentationWindowFocused() &&
+    return files && clipboardSyncEnabled() && clipboardFocused() &&
             files->beginPasteOnMainThread();
 }
 
@@ -1915,7 +1863,7 @@ void Session::pollClipboardOnMainThread()
         m_ClipboardSync->applyPendingHostTextOnMainThread();
         const bool ready = m_ClipboardSync->pollLocalClipboardOnMainThread();
         if (m_TextClipboardPastePending) {
-            if (!clipboardSyncEnabled() || !anyPresentationWindowFocused()) m_TextClipboardPastePending = false;
+            if (!clipboardSyncEnabled() || !clipboardFocused()) m_TextClipboardPastePending = false;
             else if (ready) {
                 m_TextClipboardPastePending = false;
                 injectRemoteFilePasteOnMainThread();
@@ -1942,7 +1890,7 @@ void Session::dispatchClipboardEvent(int code, std::uintptr_t generation)
     const auto files = fileClipboard();
     if (!files) return;
     if (code == SDL_CODE_PLANK_FILE_CLIPBOARD_READY && clipboardSyncEnabled() &&
-        anyPresentationWindowFocused() && files->takeReadyPasteOnMainThread())
+        clipboardFocused() && files->takeReadyPasteOnMainThread())
         injectRemoteFilePasteOnMainThread();
     if (code == SDL_CODE_PLANK_FILE_CLIPBOARD_PUBLISH) files->publishPendingHostFilesOnMainThread();
 #endif
@@ -2882,9 +2830,7 @@ void Session::collapseToSingleWindow()
     destroySecondaryWindows();
     m_UseMultiDisplayPresentation = false;
     rebuildPresentationLayout();
-    SDL_Event resetEvent = {};
-    resetEvent.type = SDL_EVENT_RENDER_DEVICE_RESET;
-    SDL_PushEvent(&resetEvent);
+    m_ControlEvents.reset.post();
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "PLANK presentation collapsed to one scaled window after a screen change");
 }
@@ -2948,28 +2894,19 @@ void Session::keepDisplayLayout()
 bool Session::requestDisplayLayoutApply()
 {
     if (isCollaborator()) return false;
-    if (m_Reconnecting.load() || m_ReconnectRequested.exchange(true) || !m_CanReconnect.load() ||
-            !hasPlankCredentials()) {
+    if (!m_Lifecycle.streaming() || !m_CanReconnect.load() || !hasPlankCredentials()) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "PLANK cannot apply the display layout now");
         return false;
     }
-    if (m_PlankToolbar) {
-        m_PlankToolbar->hideScreensPrompt();
-    }
-    // The saved layout for the monitors connected now; the reconnect plans
-    // and launches it (425 wait included) while the desktop keeps running.
     m_ClientDisplayProbe = probeClientDisplays();
-    if (m_ClientDisplayProbe.isEmpty() || !snapshotClientDisplays()) {
-        m_ReconnectRequested.store(false);
-        return false;
-    }
+    if (m_ClientDisplayProbe.isEmpty() || !snapshotClientDisplays() ||
+            !m_Lifecycle.requestRecovery()) return false;
+    if (m_PlankToolbar) m_PlankToolbar->hideScreensPrompt();
     collapseToSingleWindow();
     m_DisplayReconfigureRequested.store(true);
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "PLANK applying the display layout for the current screens");
-    SDL_Event event = {};
-    event.type = SDL_EVENT_USER;
-    event.user.code = SDL_CODE_PLANK_RECONNECT;
-    return SDL_PushEvent(&event);
+    m_ControlEvents.reconnect.post();
+    return true;
 }
 
 void Session::applyDisplayLayout()
@@ -2979,10 +2916,7 @@ void Session::applyDisplayLayout()
     emit qtDisplayLayoutApplyRequested();
     return;
 #endif
-    SDL_Event event = {};
-    event.type = SDL_EVENT_USER;
-    event.user.code = SDL_CODE_PLANK_APPLY_SCREENS;
-    SDL_PushEvent(&event);
+    m_ControlEvents.applyScreens.post();
 }
 
 void Session::applyPendingPresentation(bool newLayout)
@@ -3025,9 +2959,7 @@ void Session::applyPendingPresentation(bool newLayout)
     m_PresentedDisplayFingerprint = ClientDisplayProbe::fingerprint(presented);
     if (newLayout) m_ClientDisplayChange.applied(presented);
     if (m_PlankToolbar) m_PlankToolbar->hideScreensPrompt();
-    SDL_Event resetEvent = {};
-    resetEvent.type = SDL_EVENT_RENDER_DEVICE_RESET;
-    SDL_PushEvent(&resetEvent);
+    m_ControlEvents.reset.post();
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "PLANK presentation after the new layout: %s",
                 m_UseMultiDisplayPresentation ? "one window per display" : "one window");
 }
@@ -4576,6 +4508,8 @@ bool Session::startConnectionAsync(bool reconnecting,
             (m_VideoCallbacks.capabilities & CAPABILITY_PULL_RENDERER) ?
                 nullptr : drSubmitDecodeUnit;
 
+    if (reconnecting && !m_Lifecycle.startReplacement()) return false;
+    m_BitrateFeedback.reset();
     int err = LiStartConnection(&hostInfo, &m_StreamConfig, &k_ConnCallbacks,
                                 &m_VideoCallbacks, &m_AudioCallbacks,
                                 NULL, 0, NULL, 0);
@@ -4614,6 +4548,7 @@ bool Session::startConnectionAsync(bool reconnecting,
         return false;
     }
 
+    if (m_Lifecycle.stopping() || m_Lifecycle.replacementLost()) return false;
     updateCollaborationIndicator();
     emit diagnosticStreamParameters(QJsonObject{{"profile",int(m_PlankVideoProfile)},
         {"capture",int(m_PlankCaptureSource)},{"width",m_StreamConfig.width},
@@ -5040,6 +4975,54 @@ void Session::setPlankReconnectStatus(const char* text, bool warning)
 #endif
 }
 
+bool Session::shouldProbeWorker(quint64 now) const
+{
+    const auto last = m_LastPlankVideoReceived.load();
+    return last ? PlankHostRecovery::videoSilent(now, last) : m_FirstPicture.awaitingVideo();
+}
+
+// Called only by the decoder owner after startup. A quiet desktop after one
+// live frame is healthy. Qualification frames must never satisfy this check.
+bool Session::checkFirstPicture(quint64 now, bool visible, bool presented)
+{
+    using Action = PlankHostRecovery::FirstPicture::Action;
+    if (!m_VideoDecoder || !m_Lifecycle.streaming()) return true;
+    switch (m_FirstPicture.poll(now, visible, presented)) {
+    case Action::None:
+        break;
+    case Action::Presented:
+        m_Lifecycle.picturePresented();
+        m_Diagnostics.rendererProgress();
+        qInfo("First live picture accepted");
+        break;
+    case Action::RequestKeyframe:
+        qInfo("Waiting for first live picture, requesting a keyframe");
+        LiRequestIdrFrame();
+        break;
+    case Action::Timeout:
+        if (!m_Lifecycle.stopIfStreaming()) break;
+        if (!m_LastPlankVideoReceived.load()) {
+            m_Diagnostics.end(SessionDiagnostics::End::StartupFailed, ML_ERROR_NO_VIDEO_TRAFFIC);
+            emit displayLaunchError(tr("The workstation connected but sent no video."));
+        } else if (!m_VideoDecoder->hasDecodedLiveFrame()) {
+            m_Diagnostics.end(SessionDiagnostics::End::DecoderFailed, ML_ERROR_NO_VIDEO_FRAME);
+            emit displayLaunchError(tr("The client received video but could not decode the first frame."));
+        } else {
+            m_Diagnostics.end(SessionDiagnostics::End::DisplayFailed);
+            emit displayLaunchError(tr("The client decoded video but could not display the first frame."));
+        }
+        return false;
+    }
+    return true;
+}
+
+bool Session::openingDesktop() const
+{
+    return m_DesktopHandoffNoticeDeadline.load() > PlankClock::milliseconds() ||
+           (m_AuthenticatedGreeter.load() &&
+            (m_Computer->plankFeatureFlags & NvOutputTopology::AuthenticatedDesktopStageFeature));
+}
+
 bool Session::beginPlankReconnect(
         PlankReconnectState& state)
 {
@@ -5047,62 +5030,53 @@ bool Session::beginPlankReconnect(
         return false;
     }
 
-#ifndef PLANK_QT_SESSION
-    // Explicit Apply and transport failure enter the same lifecycle. The SDL
-    // frontend owns its legacy event-loop flags alongside that shared state.
-    if (!m_Lifecycle.recoveryPending()) m_Lifecycle.requestRecovery();
-#endif
     if (!m_Lifecycle.beginRecovery()) return false;
-#ifndef PLANK_QT_SESSION
-    m_ReconnectRequested.store(false);
-    m_Reconnecting.store(true);
-#endif
     m_ReconnectGreeterConfirmed.store(false);
-    const bool noticeFresh = m_DesktopHandoffNoticeDeadline.exchange(0) > PlankClock::milliseconds();
-    const bool greeterConfirmed = m_AuthenticatedGreeter.exchange(false);
-    const bool openingDesktop = noticeFresh ||
-            (greeterConfirmed &&
-             (m_Computer->plankFeatureFlags & NvOutputTopology::AuthenticatedDesktopStageFeature));
+    state = {};
+    state.openingDesktop = openingDesktop();
+    m_DesktopHandoffNoticeDeadline.store(0);
+    m_AuthenticatedGreeter.store(false);
     // The greeter's worker closes before the user's worker binds to the new
     // X session. A broker connect or host admission during that short gap can
     // return 401 even though this user's desktop is opening. Keep the normal
     // terminal 401 policy outside this bounded, explicit handoff window.
-    m_DesktopHandoffRetryDeadline.store(openingDesktop ? PlankClock::milliseconds() + 15000 : 0);
+    m_DesktopHandoffRetryDeadline.store(state.openingDesktop ? PlankClock::milliseconds() + 15000 : 0);
     setPlankReconnectStatus(
-                openingDesktop ? "Opening your desktop..." : "Waiting for workstation...", false);
+                state.openingDesktop ? "Opening your desktop..." : "Waiting for workstation...", false);
 
-    state = {};
-    state.openingDesktop = openingDesktop;
-    // The remote cursor transport stops with the host connection. Return
-    // pointer ownership to the local compositor immediately so the user can
-    // still see and navigate the whole client window while reconnecting. The
-    // native reconnect prompt has its own Wayland surface, but cursor
-    // visibility must not depend on entering that surface first.
+    // Release the old desktop's input while its sender is still available.
+    if (m_InputHandler) {
+        m_InputRecovery.suspend(*m_InputHandler);
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+        m_TextClipboardPastePending = false;
+#ifdef PLANK_TRANSPORT
+        if (const auto files = fileClipboard()) files->cancelPendingPasteOnMainThread();
+#endif
+#endif
+    }
 
     state.videoFormat = m_ActiveVideoFormat;
     state.videoWidth = m_ActiveVideoWidth;
     state.videoHeight = m_ActiveVideoHeight;
     state.videoFrameRate = m_ActiveVideoFrameRate;
     {
-    std::lock_guard<std::mutex> decoderLock(m_DecoderLock);
-    if (m_VideoDecoder != nullptr) {
-        state.retainedRenderer = m_VideoDecoder->suspendForReconnect();
-        if (!state.retainedRenderer) {
-            delete m_VideoDecoder;
-            m_VideoDecoder = nullptr;
+        std::lock_guard<std::mutex> decoderLock(m_DecoderLock);
+        if (m_VideoDecoder != nullptr) {
+            state.retainedRenderer = m_VideoDecoder->suspendForReconnect();
+            if (!state.retainedRenderer) {
+                delete m_VideoDecoder;
+                m_VideoDecoder = nullptr;
+            }
         }
-    }
     }
 #ifdef PLANK_TRANSPORT
     stopPlankTransportMediaReceivers();
 #endif
     LiStopConnection();
     stopPlankTransportDataPlane();
+    PlankAvSync::resetVideoClock();
     if (m_InputHandler) m_InputHandler->resetRemoteCursorPositionEpoch();
-    if (!m_RendererFactory) {
-
-        m_ConnectionStartCancelled.store(false);
-    }
+    if (!m_RendererFactory) m_ConnectionStartCancelled.store(false);
     if (QThread::currentThread()->isInterruptionRequested()) {
         m_Lifecycle.stop();
         m_ConnectionStartCancelled.store(true);
@@ -5227,7 +5201,8 @@ bool Session::runPlankReconnect()
                 return false;
             }
             if (waitForPlankReconnectRequest() && startConnectionAsync(true) &&
-                    !m_Lifecycle.stopping() && m_ReconnectPolicy.allowsRequest(PlankClock::milliseconds())) {
+                    !m_Lifecycle.stopping() && !m_Lifecycle.replacementLost() &&
+                    m_ReconnectPolicy.allowsRequest(PlankClock::milliseconds())) {
                 qInfo("PLANK reconnect transport completed on attempt %d",
                             attempt);
                 return true;
@@ -5271,6 +5246,16 @@ bool Session::runPlankReconnect()
 #endif
         LiStopConnection();
         stopPlankTransportDataPlane();
+        // A failed attempt may already have published cursor chunks or high
+        // sequence numbers. No callback from that attempt can still be active.
+        if (m_Lifecycle.replacementLost()) {
+#ifdef PLANK_QT_SESSION
+            m_QtInputCallbacks.invoke([](QtSessionInput& input) { input.resetCursorEpoch(); });
+#else
+            m_InputCallbacks.invoke([](SdlInputHandler& input) { input.resetCursorMailbox(); });
+#endif
+        }
+        m_Lifecycle.retireReplacement();
         if (!m_Lifecycle.stopping()) {
             const int RetryDelayMs = PlankClock::milliseconds() < m_DesktopHandoffRetryDeadline.load() ?
                         2000 : 1000;
@@ -5291,7 +5276,7 @@ bool Session::finishPlankReconnect(
         const PlankReconnectState& state, bool* decoderNeedsReset)
 {
     bool resumedRenderer = false;
-    success = success && !m_Lifecycle.stopping();
+    success = success && !m_Lifecycle.stopping() && !m_Lifecycle.replacementLost();
     if (success) {
         const bool streamConfigurationUnchanged =
                 state.videoFormat == m_ActiveVideoFormat &&
@@ -5303,20 +5288,12 @@ bool Session::finishPlankReconnect(
               m_ActiveVideoWidth, m_ActiveVideoHeight, state.videoWidth, state.videoHeight,
               m_ActiveVideoFormat, state.videoFormat, streamConfigurationUnchanged, state.retainedRenderer);
         if (state.retainedRenderer && streamConfigurationUnchanged) {
-            {
-    std::lock_guard<std::mutex> decoderLock(m_DecoderLock);
-            resumedRenderer = m_VideoDecoder != nullptr &&
-                    m_VideoDecoder->resumeAfterReconnect();
-            }
+            std::lock_guard<std::mutex> decoderLock(m_DecoderLock);
+            resumedRenderer = m_VideoDecoder && m_VideoDecoder->resumeAfterReconnect();
         }
-        m_UnexpectedTermination = false;
-    } else {
-        m_UnexpectedTermination = true;
     }
 
 #ifndef PLANK_QT_SESSION
-    m_Reconnecting.store(false);
-    m_ReconnectRequested.store(false);
     if (success) success = m_Lifecycle.recovered();
 #endif
     m_ReconnectGreeterConfirmed.store(false);
@@ -5330,6 +5307,7 @@ bool Session::finishPlankReconnect(
         return false;
     }
 
+    m_FirstPicture = {};
     if (!m_RendererFactory && m_PresentationChangePending.load()) {
         m_DecoderLock.lock();
         delete m_VideoDecoder;
@@ -5345,17 +5323,16 @@ bool Session::finishPlankReconnect(
     if (displaysReconfigured && m_InputHandler != nullptr) {
         m_InputHandler->setStreamDimensions(m_StreamConfig.width, m_StreamConfig.height);
     }
-    if (state.inputCaptureWasActive && m_InputHandler) {
-        m_InputHandler->setCaptureActive(true);
+    if (m_InputHandler) {
+        const bool focused = anyPresentationWindowFocused();
+        m_AudioMuted.store(m_Preferences->muteOnFocusLoss && !focused);
     }
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
     // Receiver teardown removes this timer on every reconnect attempt. Resume
     // periodic polling only after success, back on the SDL/AppKit main thread.
     startClipboardPollTimer();
 #endif
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "PLANK reconnect completed (%s renderer)",
-                resumedRenderer ? "retained" : "recreated");
+    qInfo("PLANK reconnect renderer %s", resumedRenderer ? "resumed" : "reset requested");
     return true;
 }
 
@@ -5398,8 +5375,7 @@ public:
     explicit PlankReconnectThread(Session* session) :
         QThread(nullptr),
         m_Session(session),
-        m_Success(false),
-        m_CompletionPosted(false)
+        m_Success(false)
     {
         setObjectName("PLANK Reconnect");
     }
@@ -5409,31 +5385,16 @@ public:
         return m_Success;
     }
 
-    bool completionPosted() const
-    {
-        return m_CompletionPosted.load();
-    }
-
     void run() override
     {
         m_Success = m_Session->runPlankReconnect();
 
-        SDL_Event event = {};
-        event.type = SDL_EVENT_USER;
-        event.user.code = SDL_CODE_PLANK_REPLANK_COMPLETE;
-        const bool posted = SDL_PushEvent(&event);
-        m_CompletionPosted.store(posted);
-        if (!posted) {
-            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                         "Failed to post PLANK reconnect completion: %s",
-                         SDL_GetError());
-        }
+        m_Session->m_ControlEvents.complete.post();
     }
 
 private:
     Session* m_Session;
     bool m_Success;
-    std::atomic_bool m_CompletionPosted;
 };
 
 void Session::flushWindowEvents()
@@ -5525,9 +5486,7 @@ void Session::exec(QWindow* qtWindow)
             m_Lifecycle.stop();
             m_CanReconnect.store(false);
             m_GuiDisplaySnapshot.cancel();
-            SDL_Event quit = {};
-            quit.type = SDL_EVENT_QUIT;
-            SDL_PushEvent(&quit);
+            m_ControlEvents.quit.post();
         });
         connect(this, &Session::readyForDeletion, &guiDispatch,
                 [&guiDispatch] { guiDispatch.readyForDeletion(); });
@@ -5882,21 +5841,10 @@ void Session::execInternal()
         setPresentationWindowsFullscreen(false);
     }
 
-    bool needsFirstEnterCapture = false;
-    bool needsPostDecoderCreationCapture = false;
-
-    // HACK: For Wayland, we wait until we get the first SDL_EVENT_WINDOW_MOUSE_ENTER
-    // event where it seems to work consistently on GNOME. For other platforms,
-    // especially where SDL may call SDL_RecreateWindow(), we must only capture
-    // after the decoder is created.
-    if (strcmp(SDL_GetCurrentVideoDriver(), "wayland") == 0) {
-        // Native Wayland: Capture on SDL_EVENT_WINDOW_MOUSE_ENTER
-        needsFirstEnterCapture = true;
-    }
-    else {
-        // X11/XWayland: Capture after decoder creation
-        needsPostDecoderCreationCapture = true;
-    }
+    // Native Wayland also requires a mouse-enter event. All platforms wait
+    // for the first live picture before capturing or forwarding input.
+    bool needsFirstEnterCapture = strcmp(SDL_GetCurrentVideoDriver(), "wayland") == 0;
+    if (!needsFirstEnterCapture) m_InputRecovery.requestCapture();
 
     // Stop text input. SDL enables it by default
     // when we initialize the video subsystem, but this
@@ -5923,11 +5871,6 @@ void Session::execInternal()
 
     SDL_DisplayID currentDisplayId = SDL_GetDisplayForWindow(m_Window);
 
-    // Now that we're about to stream, any SDL_EVENT_QUIT event is expected
-    // unless it comes from the connection termination callback where
-    // (m_UnexpectedTermination is set back to true).
-    m_UnexpectedTermination = false;
-
     // Toggle the stats overlay if requested by the user
     m_OverlayManager.setOverlayState(Overlay::OverlayDebug, m_Preferences->showPerformanceOverlay);
 
@@ -5935,7 +5878,7 @@ void Session::execInternal()
         if (m_Computer->plankAuthentication && !m_PlankToolbar) {
             m_PlankToolbar.reset(new PlankToolbar(
                         m_Window, m_OverlayManager, *m_InputHandler,
-                        *m_Preferences, m_PlankBitrateKbps));
+                        *m_Preferences, m_PlankBitrateKbps, m_BitrateFeedback));
         }
     };
     if (!presentationMappingDeferred) {
@@ -5949,6 +5892,27 @@ void Session::execInternal()
     Uint64 nextWorkerProbe = 0;
     PlankReconnectState reconnectState;
     Uint64 reconnectDecisionDeadline = 0;
+    const auto updateStreamFocus = [this](const SDL_WindowEvent& event) {
+        if (!windowForEvent(event.windowID)) return;
+        const bool focused = anyPresentationWindowFocused();
+        m_AudioMuted.store(m_Preferences->muteOnFocusLoss && !focused);
+        if (!focused) {
+            if (m_PlankToolbar) m_PlankToolbar->notifyFocusLost();
+            m_InputHandler->notifyFocusLost();
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+            m_TextClipboardPastePending = false;
+#ifdef PLANK_TRANSPORT
+            if (const auto files = fileClipboard()) files->cancelPendingPasteOnMainThread();
+#endif
+#endif
+        } else if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED && m_Lifecycle.inputReady()) {
+            m_InputRecovery.restoreCapture(*m_InputHandler);
+            m_InputHandler->notifyFocusGained();
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+            queueClipboardPollEvent();
+#endif
+        }
+    };
     const auto handlePlankLocalUserEvent = [this](const SDL_UserEvent& userEvent) {
         if (PlankSessionEvents::dispatchWindowEventBarrier(userEvent,
                 m_FlushingWindowEventsRef, SDL_CODE_FLUSH_WINDOW_EVENT_BARRIER)) {
@@ -5960,10 +5924,9 @@ void Session::execInternal()
             return true;
         case SDL_CODE_PLANK_BITRATE_APPLIED:
             if (m_PlankToolbar) {
-                m_PlankToolbar->setAppliedBitrate(
-                            m_ConfirmedBitrateRequestKbps.load(std::memory_order_relaxed),
-                            m_ConfirmedBitrateAppliedKbps.load(std::memory_order_relaxed),
-                            m_ConfirmedBitratePeakKbps.load(std::memory_order_relaxed));
+                const auto rate = m_BitrateFeedback.snapshot();
+                if (rate.applied)
+                    m_PlankToolbar->setAppliedBitrate(rate.requested, rate.applied, rate.peak);
             }
             return true;
         case SDL_CODE_PLANK_CURSOR:
@@ -6020,7 +5983,7 @@ void Session::execInternal()
             goto DispatchDeferredCleanup;
         }
         if (localHotkey & PlankSessionHotkeys::ToggleToolbar) togglePlankToolbar();
-        if (localHotkey & PlankSessionHotkeys::ToggleImmersiveMouse) m_InputHandler->toggleImmersiveMouse();
+        if (m_Lifecycle.inputReady() && (localHotkey & PlankSessionHotkeys::ToggleImmersiveMouse)) m_InputHandler->toggleImmersiveMouse();
 #ifdef Q_OS_MACOS
         if (m_ApplicationExitRequested.load()) {
             m_Diagnostics.end(SessionDiagnostics::End::ApplicationExit);
@@ -6029,10 +5992,19 @@ void Session::execInternal()
 #endif
         const Uint64 now = SDL_GetTicks(); // SDL-only toolbar/display-settle timers.
         const auto networkNow = PlankClock::milliseconds();
-        const bool videoSilent = PlankHostRecovery::videoSilent(networkNow, m_LastPlankVideoReceived.load());
+        if (!m_FirstPicture.done() && m_Lifecycle.streaming() && m_VideoDecoder) {
+            const auto flags = SDL_GetWindowFlags(m_Window);
+            if (!checkFirstPicture(networkNow, !(flags & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED)),
+                                   m_VideoDecoder->hasPresentedLiveFrame())) goto DispatchDeferredCleanup;
+            if (m_Lifecycle.inputReady()) {
+                m_InputRecovery.pictureAccepted(SDL_GetTicksNS());
+                m_InputRecovery.resume(*m_InputHandler, anyPresentationWindowFocused());
+            }
+        }
+        const bool videoSilent = shouldProbeWorker(networkNow);
         if (workerProbe != nullptr && workerProbe->isFinished()) {
             workerProbe->wait();
-            if (!m_Reconnecting.load() && !m_ReconnectRequested.load() && m_CanReconnect.load() &&
+            if (m_Lifecycle.streaming() && m_CanReconnect.load() &&
                     videoSilent && workerProbe->instance() == m_PlankWorkerInstance && workerProbe->replacement()) {
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                             "Confirmed replacement Host worker during video silence; reconnecting before transport timeout");
@@ -6042,7 +6014,7 @@ void Session::execInternal()
             workerProbe = nullptr;
             nextWorkerProbe = networkNow + PlankHostRecovery::ProbeIntervalMs;
         }
-        if (!m_Reconnecting.load() && !m_ReconnectRequested.load()) {
+        if (m_Lifecycle.streaming()) {
             if (videoSilent && m_CanReconnect.load() && !m_PlankWorkerInstance.isEmpty()) {
                 // Video silence is normal for an unchanged desktop. Probe for
                 // a replacement worker, but show recovery status only after
@@ -6078,7 +6050,7 @@ void Session::execInternal()
                     fileClipboard() ? QString::fromStdString(fileClipboard()->status()) : QString());
 #endif
             const auto action = m_PlankToolbar->update(
-                        SDL_GetTicks(), !m_Reconnecting.load());
+                        SDL_GetTicks(), m_Lifecycle.streaming());
             if (action == PlankToolbar::Action::ToggleCamera)
                 m_CameraRequested.store(!m_CameraRequested.load());
             if (action == PlankToolbar::Action::ToggleMicrophone)
@@ -6119,7 +6091,7 @@ void Session::execInternal()
 
         // Client monitors settled after a change (dock, undock, lid).
         if (m_ClientDisplayChangeDeadline != 0 && now >= m_ClientDisplayChangeDeadline &&
-                !m_Reconnecting.load() && !m_ReconnectRequested.load()) {
+                m_Lifecycle.streaming()) {
             m_ClientDisplayChangeDeadline = 0;
             handleClientDisplaysChanged();
         }
@@ -6127,15 +6099,14 @@ void Session::execInternal()
         // The old desktop worker may lose Xorg before it can send a logout
         // notice. Use the replacement worker's authenticated stage instead.
         // Apply only on the SDL thread and never override an expired timeout.
-        if (m_ReconnectGreeterConfirmed.exchange(false) && m_Reconnecting.load() &&
+        if (m_ReconnectGreeterConfirmed.exchange(false) && reconnectThread != nullptr &&
                 reconnectDecisionDeadline != 0 && PlankClock::milliseconds() < reconnectDecisionDeadline) {
             setPlankReconnectStatus("Returning to the sign-in screen...", false);
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "Authenticated Host confirmed return to the sign-in screen");
         }
 
-        if (m_Reconnecting.load() && reconnectDecisionDeadline != 0 &&
-                (reconnectThread == nullptr || !reconnectThread->isFinished()) &&
+        if (reconnectThread && reconnectDecisionDeadline != 0 && !reconnectThread->isFinished() &&
                 PlankClock::milliseconds() >= reconnectDecisionDeadline) {
             setPlankReconnectStatus("Workstation is taking longer to respond...", true);
             if (m_Preferences->plankUnreachableAction ==
@@ -6150,10 +6121,11 @@ void Session::execInternal()
                         m_Preferences->plankUnreachableTimeoutSeconds);
             reconnectDecisionDeadline = 0;
         }
-        int eventWaitTimeout = m_Reconnecting.load() ? 50 :
+        int eventWaitTimeout = reconnectThread != nullptr ? 50 :
                     (m_PlankToolbar ?
                          m_PlankToolbar->eventWaitTimeout() : 1000);
-        if (m_InputHandler->immersiveMouseOwnsPointer()) eventWaitTimeout = std::min(eventWaitTimeout, 50);
+        if (m_InputHandler->immersiveMouseOwnsPointer() || !m_FirstPicture.done())
+            eventWaitTimeout = std::min(eventWaitTimeout, 50);
         if (m_ThreadedExec) eventWaitTimeout = std::min(eventWaitTimeout, 50);
 #ifdef Q_OS_MACOS
         // Native Quit and reserved hotkeys change explicit session state,
@@ -6162,17 +6134,10 @@ void Session::execInternal()
         // Reconcile AppKit focus even when SDL omits a Spaces focus event.
         m_InputHandler->refreshTabletFocus();
 #endif
-        if (!PlankSessionEvents::waitForEvent(event, eventWaitTimeout, m_Window,
-                m_VideoDecoder == nullptr && !m_Reconnecting.load())) {
-            if (reconnectThread != nullptr &&
-                    reconnectThread->isFinished() &&
-                    !reconnectThread->completionPosted()) {
-                event = {};
-                event.type = SDL_EVENT_USER;
-                event.user.code = SDL_CODE_PLANK_REPLANK_COMPLETE;
-            } else {
-                continue;
-            }
+        if (!m_ControlEvents.takeRejected(event, reconnectThread != nullptr) &&
+                !PlankSessionEvents::waitForEvent(event, eventWaitTimeout, m_Window,
+                    m_Lifecycle.streaming() && m_ControlEvents.needsDecoder(m_VideoDecoder == nullptr))) {
+            continue;
         }
 
 #ifdef Q_OS_MACOS
@@ -6192,7 +6157,7 @@ void Session::execInternal()
             goto DispatchDeferredCleanup;
         }
         if (nativeHotkey & PlankSessionHotkeys::ToggleToolbar) togglePlankToolbar();
-        if (nativeHotkey & PlankSessionHotkeys::ToggleImmersiveMouse) m_InputHandler->toggleImmersiveMouse();
+        if (m_Lifecycle.inputReady() && (nativeHotkey & PlankSessionHotkeys::ToggleImmersiveMouse)) m_InputHandler->toggleImmersiveMouse();
         // Handle Close before reconnect's presentation-only event drain. SDL
         // does not synthesize Quit while another stream window is visible.
         if (PlankSessionEvents::closeRequestsDisconnect(event,
@@ -6205,14 +6170,15 @@ void Session::execInternal()
         }
         const bool reconnectCompletion =
                 event.type == SDL_EVENT_USER &&
-                event.user.code == SDL_CODE_PLANK_REPLANK_COMPLETE;
+                event.user.code == SDL_CODE_PLANK_RECONNECT_COMPLETE;
 #ifdef Q_OS_MACOS
         if (m_InputHandler->handleCapturedMacKeyEvent(event)) {
             continue;
         }
 #endif
-        if (m_Reconnecting.load() &&
-                event.type != SDL_EVENT_QUIT && !reconnectCompletion) {
+        if ((reconnectThread != nullptr &&
+                event.type != SDL_EVENT_QUIT && !reconnectCompletion) ||
+                m_InputRecovery.localOnly(event, m_Lifecycle.inputReady())) {
             // Cursor shapes, host-authoritative Wacom positions, and toolbar
             // bitrate confirmation are local presentation events. The new
             // transport can deliver them before its reconnect worker posts
@@ -6227,6 +6193,12 @@ void Session::execInternal()
             // transport worker retries. Never forward these events to a host
             // whose input connection has already stopped.
             switch (event.type) {
+            case SDL_EVENT_RENDER_DEVICE_RESET:
+            case SDL_EVENT_RENDER_TARGETS_RESET:
+                // A suspended device may have been lost during the handoff.
+                // Its reset notification is consumed here, so never reuse it.
+                reconnectState.retainedRenderer = false;
+                break;
             case SDL_EVENT_MOUSE_MOTION:
                 if (m_PlankToolbar &&
                         event.motion.windowID == SDL_GetWindowID(m_Window)) {
@@ -6266,10 +6238,8 @@ void Session::execInternal()
                 break;
             case SDL_EVENT_KEY_DOWN:
             case SDL_EVENT_KEY_UP:
-                // Retain PLANK's local Ctrl+Alt+Shift hotkeys. Any
-                // ordinary key events are harmless because LiStopConnection()
-                // has already closed the remote input channel.
-                m_InputHandler->handleKeyEvent(&event.key);
+                // The input handler admits only reserved local shortcuts during handoff.
+                m_InputHandler->handleKeyEvent(&event.key, true);
                 break;
             case SDL_EVENT_WINDOW_RESIZED:
             case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
@@ -6284,24 +6254,8 @@ void Session::execInternal()
                 }
                 break;
             case SDL_EVENT_WINDOW_FOCUS_LOST:
-                if (!anyPresentationWindowFocused()) {
-                    if (m_PlankToolbar) {
-                        m_PlankToolbar->notifyFocusLost();
-                    }
-                    m_InputHandler->notifyFocusLost();
-#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
-                m_TextClipboardPastePending = false;
-#if (defined(Q_OS_WIN) || defined(Q_OS_MACOS)) && defined(PLANK_TRANSPORT)
-                if (const auto files = fileClipboard()) files->cancelPendingPasteOnMainThread();
-#endif
-#endif
-                }
-                break;
             case SDL_EVENT_WINDOW_FOCUS_GAINED:
-                m_InputHandler->notifyFocusGained();
-#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
-                queueClipboardPollEvent();
-#endif
+                updateStreamFocus(event.window);
                 break;
             default:
                 break;
@@ -6331,16 +6285,20 @@ void Session::execInternal()
                                 tr("The workstation desktop changed, but the client could not start reconnecting."));
                     goto DispatchDeferredCleanup;
                 }
-                reconnectDecisionDeadline = m_ReconnectPolicy.startSdlRecovery(
+                reconnectDecisionDeadline = m_ReconnectPolicy.startRecovery(
                         PlankClock::milliseconds(),
                         static_cast<Uint64>(m_Preferences->plankUnreachableTimeoutSeconds) * 1000,
                         m_Preferences->plankUnreachableAction ==
                             StreamingPreferences::PLANK_UNREACHABLE_DISCONNECT,
                         reconnectState.openingDesktop);
+                if (m_PlankToolbar) {
+                    m_StreamConfig.bitrate = m_PlankToolbar->bitrateKbps();
+                    m_PlankToolbar->setTransportAvailable(false);
+                }
                 reconnectThread = new PlankReconnectThread(this);
                 reconnectThread->start();
                 break;
-            case SDL_CODE_PLANK_REPLANK_COMPLETE:
+            case SDL_CODE_PLANK_RECONNECT_COMPLETE:
             {
                 if (reconnectThread == nullptr) {
                     SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
@@ -6365,6 +6323,7 @@ void Session::execInternal()
                     }
                     goto DispatchDeferredCleanup;
                 }
+                if (m_PlankToolbar) m_PlankToolbar->setTransportAvailable(true);
                 break;
             }
             case SDL_CODE_FRAME_READY:
@@ -6411,9 +6370,7 @@ void Session::execInternal()
                     m_VideoDecoder = nullptr;
                     m_DecoderLock.unlock();
                     setPresentationWindowsFullscreen(fullscreen);
-                    SDL_Event resetEvent = {};
-                    resetEvent.type = SDL_EVENT_RENDER_DEVICE_RESET;
-                    SDL_PushEvent(&resetEvent);
+                    m_ControlEvents.reset.post();
                 }
                 MacWindow::logGeometry(window);
                 m_InputHandler->notifyWindowGeometryChanged(
@@ -6456,30 +6413,8 @@ void Session::execInternal()
             // Early handling of some events
             switch (event.type) {
             case SDL_EVENT_WINDOW_FOCUS_LOST:
-                if (!anyPresentationWindowFocused()) {
-                    if (m_PlankToolbar) {
-                        m_PlankToolbar->notifyFocusLost();
-                    }
-                    if (m_Preferences->muteOnFocusLoss) {
-                        m_AudioMuted = true;
-                    }
-                    m_InputHandler->notifyFocusLost();
-#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
-                m_TextClipboardPastePending = false;
-#if (defined(Q_OS_WIN) || defined(Q_OS_MACOS)) && defined(PLANK_TRANSPORT)
-                if (const auto files = fileClipboard()) files->cancelPendingPasteOnMainThread();
-#endif
-#endif
-                }
-                break;
             case SDL_EVENT_WINDOW_FOCUS_GAINED:
-                if (m_Preferences->muteOnFocusLoss) {
-                    m_AudioMuted = false;
-                }
-                m_InputHandler->notifyFocusGained();
-#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
-                queueClipboardPollEvent();
-#endif
+                updateStreamFocus(event.window);
                 break;
             case SDL_EVENT_WINDOW_MOUSE_LEAVE:
                 m_InputHandler->notifyMouseLeave();
@@ -6489,7 +6424,8 @@ void Session::execInternal()
 
             // Capture the mouse on SDL_EVENT_WINDOW_MOUSE_ENTER if needed
             if (needsFirstEnterCapture && event.type == SDL_EVENT_WINDOW_MOUSE_ENTER) {
-                m_InputHandler->setCaptureActive(true);
+                if (m_Lifecycle.inputReady()) m_InputHandler->setCaptureActive(true);
+                else m_InputRecovery.requestCapture();
                 needsFirstEnterCapture = false;
             }
 
@@ -6517,7 +6453,7 @@ void Session::execInternal()
             // us to start drawing on the screen even while our window is minimized. Minimizing on Windows also
             // moves the window to -32000, -32000 which can cause a false window display index change. Avoid
             // that whole mess by never recreating the decoder if we're minimized.
-            else if (SDL_GetWindowFlags(m_Window) & SDL_WINDOW_MINIMIZED) {
+            if (SDL_GetWindowFlags(m_Window) & SDL_WINDOW_MINIMIZED) {
                 break;
             }
 #endif
@@ -6583,13 +6519,13 @@ void Session::execInternal()
                         event.type,
                         event.window.data1,
                         event.window.data2);
-            SDL_Event resetEvent = {};
-            resetEvent.type = SDL_EVENT_RENDER_DEVICE_RESET;
-            SDL_PushEvent(&resetEvent);
+            m_ControlEvents.reset.post();
             break;
         }
 
         case SDL_EVENT_RENDER_DEVICE_RESET:
+            if (m_ControlEvents.deferReset((SDL_GetWindowFlags(m_Window) & SDL_WINDOW_MINIMIZED) != 0))
+                break;
             if (presentationMappingDeferred && m_VideoDecoder == nullptr) {
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                             "Initializing renderer before first Wayland presentation map");
@@ -6623,8 +6559,16 @@ void Session::execInternal()
             // of state loss).
             SDL_PumpEvents();
             SDL_FlushEvent(SDL_EVENT_RENDER_DEVICE_RESET);
+            m_ControlEvents.reset.clearRejected();
 
             {
+#ifdef Q_OS_WIN
+                int drawableWidth = 0, drawableHeight = 0;
+                if (SDL_GetWindowSizeInPixels(m_Window, &drawableWidth, &drawableHeight) &&
+                        m_PresentationLayout.refreshSingleOutputCanvas(QSize(drawableWidth, drawableHeight))) {
+                    m_InputHandler->setPresentationLayout(m_PresentationLayout);
+                }
+#endif
                 // If the stream exceeds the display refresh rate (plus some slack),
                 // forcefully disable V-sync to allow the stream to render faster
                 // than the display.
@@ -6663,14 +6607,6 @@ void Session::execInternal()
                             m_VideoDecoder->letterboxesAgainstLiveDrawable());
                 m_InputHandler->notifyWindowGeometryChanged(m_Window,
                                                             "renderer");
-
-                // As of SDL 2.0.12, SDL_RecreateWindow() doesn't carry over mouse capture
-                // or mouse hiding state to the new window. By capturing after the decoder
-                // is set up, this ensures the window re-creation is already done.
-                if (needsPostDecoderCreationCapture) {
-                    m_InputHandler->setCaptureActive(true);
-                    needsPostDecoderCreationCapture = false;
-                }
             }
 
             if (presentationMappingDeferred) {
@@ -6884,8 +6820,6 @@ DispatchDeferredCleanup:
         reconnectThread->wait();
         delete reconnectThread;
         reconnectThread = nullptr;
-        m_Reconnecting.store(false);
-        m_ReconnectRequested.store(false);
     }
     SDL_EnableScreenSaver();
     SDL_SetHint(SDL_HINT_TIMER_RESOLUTION, "0");

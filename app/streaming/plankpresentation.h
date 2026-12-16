@@ -46,6 +46,17 @@ struct PlankPresentationLayout
         return outputs.size() > 1;
     }
 
+    // Snapshot renderers size their back buffer when the decoder is built.
+    // Keep the host desktop and all multi-output mappings intact.
+    bool refreshSingleOutputCanvas(const QSize& pixels)
+    {
+        if (outputs.size() != 1 || pixels.isEmpty() || pixels == canvasSize || usesSourceRects())
+            return false;
+        canvasSize = pixels;
+        outputs.first().canvasRect = QRect(QPoint(), pixels);
+        return true;
+    }
+
     bool usesSourceRects() const
     {
         if (outputs.isEmpty() || !desktopSize.isValid() || desktopSize.isEmpty()) {

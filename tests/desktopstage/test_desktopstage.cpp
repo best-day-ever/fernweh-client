@@ -3,11 +3,128 @@
 #include "desktopstage.h"
 #include "hostrecovery.h"
 #include "../../app/streaming/plankreconnectpolicy.h"
+#include "../../app/streaming/sessionlifecycle.h"
+#include <thread>
 
 class TestDesktopStage : public QObject
 {
     Q_OBJECT
 private slots:
+    void firstPictureOnlyCountsVisibleTime()
+    {
+        using Picture = PlankHostRecovery::FirstPicture;
+        using Action = Picture::Action;
+        Picture picture;
+        QVERIFY(picture.poll(0, true, false) == Action::None);
+        QVERIFY(picture.poll(2999, true, false) == Action::None);
+        QVERIFY(!picture.awaitingVideo());
+        QVERIFY(picture.poll(3000, true, false) == Action::RequestKeyframe);
+        QVERIFY(picture.awaitingVideo());
+        QVERIFY(picture.poll(3100, false, false) == Action::None);
+        QVERIFY(picture.poll(60000, false, false) == Action::None);
+        QVERIFY(picture.poll(61000, true, false) == Action::None);
+        QVERIFY(picture.poll(65000, true, false) == Action::None);
+        QVERIFY(picture.poll(69000, true, false) == Action::None);
+        QVERIFY(picture.poll(72999, true, false) == Action::None);
+        QVERIFY(picture.poll(73000, true, false) == Action::Timeout);
+        QVERIFY(picture.poll(74000, true, false) == Action::None);
+        QVERIFY(picture.done());
+    }
+
+    void quietDesktopStaysConnectedUntilFreshTransport()
+    {
+        using Picture = PlankHostRecovery::FirstPicture;
+        using Action = Picture::Action;
+        Picture picture;
+        QVERIFY(picture.poll(0, true, false) == Action::None);
+        QVERIFY(picture.poll(Picture::TimeoutMs, true, true) == Action::Presented);
+        QVERIFY(picture.poll(3600000, true, false) == Action::None);
+        QVERIFY(!picture.awaitingVideo());
+        picture = {};
+        QVERIFY(picture.poll(0, true, false) == Action::None);
+        QVERIFY(picture.poll(3000, true, false) == Action::RequestKeyframe);
+        QVERIFY(picture.poll(3600000, true, false) == Action::None); // wake from sleep
+        QVERIFY(picture.poll(3604000, true, false) == Action::None);
+        QVERIFY(picture.poll(3608000, true, false) == Action::None);
+        QVERIFY(picture.poll(3612000, true, false) == Action::Timeout);
+        PlankSessionLifecycle session;
+        QVERIFY(session.started() && session.requestRecovery());
+        QVERIFY(!session.stopIfStreaming());
+        QVERIFY(session.beginRecovery());
+    }
+
+    void inputWaitsForCurrentLivePicture()
+    {
+        PlankSessionLifecycle session;
+        QVERIFY(session.started());
+        QVERIFY(!session.inputReady());
+        session.picturePresented();
+        QVERIFY(session.inputReady());
+        QVERIFY(session.requestRecovery() && session.beginRecovery());
+        session.picturePresented(); // old swap completing during teardown
+        QVERIFY(!session.inputReady());
+        QVERIFY(session.startReplacement());
+        session.picturePresented(); // decoder qualification
+        QVERIFY(session.recovered());
+        QVERIFY(!session.inputReady());
+        session.picturePresented();
+        QVERIFY(session.inputReady());
+        session.stop();
+        QVERIFY(!session.inputReady());
+    }
+
+    void replacementMustSurviveUntilPublication()
+    {
+        using Loss = PlankSessionLifecycle::Loss;
+        PlankSessionLifecycle session;
+        QVERIFY(session.started());
+        QVERIFY(session.connectionLost(true) == Loss::Reconnect);
+        QVERIFY(session.connectionLost(true) == Loss::Ignore);
+        QVERIFY(session.beginRecovery());
+        QVERIFY(session.connectionLost(true) == Loss::Ignore); // retiring receiver
+        QVERIFY(session.startReplacement());
+        QVERIFY(session.connectionLost(true) == Loss::Ignore); // worker owns retry
+        QVERIFY(session.replacementLost());
+        QVERIFY(!session.recovered());
+        QVERIFY(!session.startReplacement());
+        session.retireReplacement();
+        QVERIFY(session.startReplacement());
+        QVERIFY(session.recovered());
+        QVERIFY(!session.timeoutRecovery());
+        QVERIFY(session.streaming());
+        QVERIFY(session.connectionLost(true) == Loss::Reconnect);
+        QVERIFY(session.beginRecovery());
+        QVERIFY(session.startReplacement());
+        QVERIFY(session.connectionLost(false) == Loss::Terminate);
+        session.retireReplacement();
+        QVERIFY(session.stopping());
+        QVERIFY(!session.recovered());
+        PlankSessionLifecycle initial;
+        QVERIFY(initial.connectionLost(true) == Loss::Terminate);
+        QVERIFY(!initial.started());
+        PlankSessionLifecycle expired;
+        QVERIFY(expired.started() && expired.requestRecovery() && expired.beginRecovery());
+        QVERIFY(expired.startReplacement() && expired.timeoutRecovery());
+        QVERIFY(!expired.recovered() && expired.stopping());
+    }
+
+    void lossRacingPublicationCannotLeaveADeadStream()
+    {
+        for (int i = 0; i < 500; ++i) {
+            PlankSessionLifecycle session;
+            QVERIFY(session.started() && session.requestRecovery() &&
+                    session.beginRecovery() && session.startReplacement());
+            std::thread receiver([&] { session.connectionLost(true); });
+            const bool published = session.recovered();
+            receiver.join();
+            QVERIFY(!session.streaming());
+            QVERIFY(published ? session.state() == PlankSessionLifecycle::State::RecoveryQueued :
+                                session.replacementLost());
+            session.stop();
+            QVERIFY(!session.recovered());
+        }
+    }
+
     void diagnosticSampleAgesAreBounded()
     {
         // Packet and rendered-statistics samples share the monotonic epoch;
@@ -65,7 +182,7 @@ private slots:
     void sdlHandoffAdmissionCanContinuePastTheNotice()
     {
         PlankReconnectPolicy policy;
-        QCOMPARE(policy.startSdlRecovery(1000, 15000, false, true), uint64_t(16000));
+        QCOMPARE(policy.startRecovery(1000, 15000, false, true), uint64_t(16000));
         QVERIFY(policy.allowsRequest(16000));
         // The broker accepted a connection just after the original prompt.
         // The following poll must still be able to authenticate and launch.
@@ -80,15 +197,15 @@ private slots:
     void sdlAutomaticDisconnectAllowsTimeForAPlannedHandoff()
     {
         PlankReconnectPolicy policy;
-        QCOMPARE(policy.startSdlRecovery(1000, 15000, true, true), uint64_t(61000));
+        QCOMPARE(policy.startRecovery(1000, 15000, true, true), uint64_t(61000));
         QVERIFY(policy.allowsRequest(43000));
         QVERIFY(!policy.allowsRequest(61000));
-        QCOMPARE(policy.startSdlRecovery(1000, 90000, true, true), uint64_t(91000));
+        QCOMPARE(policy.startRecovery(1000, 90000, true, true), uint64_t(91000));
         QVERIFY(policy.allowsRequest(90999));
         QVERIFY(!policy.allowsRequest(91000));
 
         // An ordinary outage still obeys the user's automatic disconnect time.
-        QCOMPARE(policy.startSdlRecovery(1000, 15000, true, false), uint64_t(16000));
+        QCOMPARE(policy.startRecovery(1000, 15000, true, false), uint64_t(16000));
         QVERIFY(policy.allowsRequest(15999));
         QVERIFY(!policy.allowsRequest(16000));
     }

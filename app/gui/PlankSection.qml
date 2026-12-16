@@ -26,13 +26,7 @@ GroupBox {
         color: theme.surface
         radius: theme.radiusMedium
 
-        Rectangle {
-            anchors.left: parent.left
-            anchors.top: parent.top
-            anchors.bottom: parent.bottom
-            width: 3
-            color: theme.accent
-        }
+        border.color: theme.borderSubtle
 
         Rectangle {
             x: control.leftPadding

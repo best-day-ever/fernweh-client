@@ -148,6 +148,9 @@ void Pacer::discardQueuedFrames()
     QQueue<AVFrame*> renderFrames, pacingFrames;
     {
         QMutexLocker lock(&m_FrameQueueLock);
+        ++m_Generation;
+        m_Presented.store(false);
+        PlankAvSync::resetVideoClock();
         renderFrames.swap(m_RenderQueue);
         pacingFrames.swap(m_PacingQueue);
         m_PacingQueueHistory.clear();
@@ -176,9 +179,10 @@ void Pacer::renderOnMainThread()
 
     if (!m_RenderQueue.isEmpty()) {
         AVFrame* frame = m_RenderQueue.dequeue();
+        const auto generation = m_Generation;
         m_FrameQueueLock.unlock();
 
-        renderFrame(frame);
+        renderFrame(frame, generation);
     }
     else {
         m_FrameQueueLock.unlock();
@@ -253,9 +257,10 @@ int Pacer::renderThread(void* context)
         }
 
         AVFrame* frame = me->m_RenderQueue.dequeue();
+        const auto generation = me->m_Generation;
         me->m_FrameQueueLock.unlock();
 
-        me->renderFrame(frame);
+        me->renderFrame(frame, generation);
     }
 
     // Notify the renderer that it is being destroyed soon
@@ -424,7 +429,7 @@ void Pacer::signalVsync()
     m_VsyncSignalled.wakeOne();
 }
 
-void Pacer::renderFrame(AVFrame* frame)
+void Pacer::renderFrame(AVFrame* frame, uint64_t generation)
 {
     // Count time spent in Pacer's queues
     Uint32 beforeRender = SDL_GetTicks();
@@ -458,20 +463,26 @@ void Pacer::renderFrame(AVFrame* frame)
         rendererCallLatencyMs,
         m_RendererCallLatencyHistogram.size() - 1)]++;
     m_MaxRendererCallLatencyMs = std::max(m_MaxRendererCallLatencyMs, rendererCallLatencyMs);
+    // Release hardware references outside the queue lock. Serialize feedback
+    // with discard so a late swap cannot publish timing for a retired stream.
+    av_frame_free(&frame);
+    m_FrameQueueLock.lock();
+    if (generation != m_Generation) {
+        m_FrameQueueLock.unlock();
+        return;
+    }
     if (renderAccepted) {
         m_VideoStats->renderedFrames++;
         // These averages use renderedFrames as their denominator. Histograms
         // above still retain latency for every attempted renderer call.
         m_VideoStats->totalPacerTime += queueLatencyMs;
         m_VideoStats->totalRenderTime += rendererCallLatencyMs;
+        if (presentationTimeMs >= 0) PlankAvSync::publishVideoClock(presentationTimeMs, afterRender);
+        m_Presented.store(true, std::memory_order_relaxed);
     }
-
-    if (renderAccepted && presentationTimeMs >= 0) {
-        PlankAvSync::publishVideoClock(presentationTimeMs, afterRender);
-    }
-
     if (renderAccepted && m_AvSyncTelemetryEnabled && presentationTimeMs >= 0 &&
             (m_LastVideoTelemetryTime == 0 || afterRender - m_LastVideoTelemetryTime >= 1000)) {
+        m_FrameQueueLock.unlock();
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "PLANK A/V video clock: media=%lld render=%u queue=%u renderer=%u",
                     static_cast<long long>(presentationTimeMs),
@@ -479,12 +490,13 @@ void Pacer::renderFrame(AVFrame* frame)
                     queueLatencyMs,
                     rendererCallLatencyMs);
         m_LastVideoTelemetryTime = afterRender;
+        m_FrameQueueLock.lock();
+        if (generation != m_Generation) {
+            m_FrameQueueLock.unlock();
+            return;
+        }
     }
-    av_frame_free(&frame);
-
     // Drop frames if we have too many queued up for a while
-    m_FrameQueueLock.lock();
-
     int frameDropTarget;
 
     if (m_RendererAttributes & RENDERER_ATTRIBUTE_NO_BUFFERING) {
@@ -512,7 +524,7 @@ void Pacer::renderFrame(AVFrame* frame)
     }
 
     // Catch up if we're several frames ahead
-    while (m_RenderQueue.count() > frameDropTarget) {
+    while (generation == m_Generation && m_RenderQueue.count() > frameDropTarget) {
         int queueDepth = m_RenderQueue.count();
         AVFrame* frame = m_RenderQueue.dequeue();
 

@@ -266,32 +266,31 @@ Item {
         sourceComponent: Item {}
     }
 
+    PlankTheme { id: theme }
+
     Column {
         anchors.centerIn: parent
-        spacing: 12
+        width: Math.min(540, parent.width - 64)
+        spacing: 20
 
-        Row {
+        BusyIndicator {
+            id: stageSpinner
             anchors.horizontalCenter: parent.horizontalCenter
-            spacing: 5
-
-            BusyIndicator {
-                id: stageSpinner
-                objectName: "connectionSpinner"
-                running: visible && spinnerTimer.delayElapsed
-            }
-
-            Label {
-                id: stageLabel
-                height: stageSpinner.height
-                text: stageText
-                font.pointSize: 20
-                verticalAlignment: Text.AlignVCenter
-
-                wrapMode: Text.Wrap
-            }
+            objectName: "connectionSpinner"
+            running: visible && spinnerTimer.delayElapsed
         }
-
-        Button {
+        Label {
+            id: stageLabel
+            width: parent.width
+            text: stageText
+            textFormat: Text.PlainText
+            color: theme.textPrimary
+            font.pixelSize: 22
+            font.weight: Font.DemiBold
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+        }
+        PlankAction {
             id: cancelWaitButton
             anchors.horizontalCenter: parent.horizontalCenter
             visible: false
@@ -305,7 +304,10 @@ Item {
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 50
         anchors.horizontalCenter: parent.horizontalCenter
-        font.pointSize: 18
+        width: Math.min(740, parent.width - 64)
+        horizontalAlignment: Text.AlignHCenter
+        font.pixelSize: 15
+        color: theme.textSecondary
         verticalAlignment: Text.AlignVCenter
 
         wrapMode: Text.Wrap

@@ -34,8 +34,12 @@ ApplicationWindow {
     }
 
     Shortcut {
-        sequence: StandardKey.New
-        onActivated: window.openNewConnection()
+        id: newPcShortcut
+        sequences: [StandardKey.New]
+        onActivated: {
+            if (addPcButton.visible) addPcButton.clicked()
+            else window.openNewConnection()
+        }
     }
 
 // @fernweh-broker-begin
@@ -52,6 +56,15 @@ ApplicationWindow {
     width: 1280
     height: 1200
     minimumHeight: 900
+    minimumWidth: 620
+    // Resolve the installed family once. Do not change native permission
+    // windows or the video surface, and never bundle licensed type here.
+    font.family: {
+        const families = Qt.fontFamilies()
+        for (const family of ["Replica", "Helvetica Neue", "Segoe UI"])
+            if (families.indexOf(family) !== -1) return family
+        return Qt.application.font.family
+    }
 
     PlankTheme {
         id: theme
@@ -255,9 +268,27 @@ ApplicationWindow {
         }
     }
 
+    component ToolbarAction: PlankAction {
+        activeFocusOnTab: true
+        Keys.onReturnPressed: if (enabled) clicked()
+        Keys.onEnterPressed: if (enabled) clicked()
+        Keys.onLeftPressed: nextItemInFocusChain(false).forceActiveFocus(Qt.BacktabFocusReason)
+        Keys.onRightPressed: nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)
+        Keys.onDownPressed: if (stackView.currentItem) stackView.currentItem.forceActiveFocus(Qt.TabFocusReason)
+    }
+
     header: ToolBar {
         id: toolBar
-        height: 56
+        readonly property int barHeight: 76
+        height: barHeight
+// @fernweh-broker-begin
+                + (updateRow.visible ? updateRow.implicitHeight + theme.spaceSmall : 0)
+// @fernweh-broker-end
+        readonly property bool compact: width < 960
+        readonly property bool local: qmltypeof(stackView.currentItem, "PcView")
+// @fernweh-broker-begin
+        readonly property bool remote: qmltypeof(stackView.currentItem, "RemoteView")
+// @fernweh-broker-end
 
         background: Rectangle {
             color: theme.chrome
@@ -271,189 +302,228 @@ ApplicationWindow {
             }
         }
 
-        Label {
-            id: titleLabel
-            // Center only when neither side's controls would overlap the title.
-            visible: toolBar.width > 2 * Math.max(titleRowLabel.x,
-                         toolBar.width - titleRowLabel.x - titleRowLabel.width) + implicitWidth + 24
-            anchors.fill: parent
-            text: stackView.currentItem ? stackView.currentItem.objectName : ""
-            color: theme.textPrimary
-            font.pointSize: 15
-            font.weight: Font.DemiBold
-            elide: Label.ElideRight
-            horizontalAlignment: Qt.AlignHCenter
-            verticalAlignment: Qt.AlignVCenter
-        }
-
         RowLayout {
             spacing: theme.spaceSmall
-            anchors.leftMargin: theme.spaceMedium
-            anchors.rightMargin: theme.spaceMedium
-            anchors.fill: parent
+            anchors.leftMargin: toolBar.compact ? 16 : 28
+            anchors.rightMargin: anchors.leftMargin
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            height: toolBar.barHeight
 
-            NavigableToolButton {
-                // Only make the button visible if the user has navigated somewhere.
-                visible: stackView.depth > 1
+            RowLayout {
+                id: brandTools
+                spacing: theme.spaceSmall
+                Layout.fillWidth: true
+                Layout.minimumWidth: implicitWidth
+                Layout.preferredWidth: Math.max(implicitWidth, connectionTools.implicitWidth)
 
-                iconSource: "qrc:/res/arrow_left.svg"
+                NavigableToolButton {
+                    // Only make the button visible if the user has navigated somewhere.
+                    visible: stackView.depth > 1
 
-                ToolTip.delay: 1000
-                ToolTip.timeout: 3000
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Back")
+                    iconSource: "qrc:/res/arrow_left.svg"
 
-                onClicked: goBack()
+                    ToolTip.delay: 1000
+                    ToolTip.timeout: 3000
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Back")
 
-                Keys.onDownPressed: {
-                    stackView.currentItem.forceActiveFocus(Qt.TabFocus)
+                    onClicked: goBack()
+
+                    Keys.onDownPressed: {
+                        stackView.currentItem.forceActiveFocus(Qt.TabFocus)
+                    }
+                }
+
+                Image {
+                    id: brandMark
+                    property bool decodeFailed: false
+                    readonly property bool branded: !decodeFailed && typeof hasLauncherLogo !== "undefined" && hasLauncherLogo
+                    onStatusChanged: {
+                        // An optional operator mark must never leave the header blank.
+                        if (status === Image.Error && branded)
+                            Qt.callLater(function() { brandMark.decodeFailed = true })
+                    }
+                    source: branded ? "qrc:/brand/launcher.png" : "qrc:/res/plank-logo.png"
+                    sourceSize.width: branded ? 174 : 114
+                    Layout.preferredHeight: 38
+                    Layout.preferredWidth: branded ? 58 : 38
+                    Layout.rightMargin: 7
+                    fillMode: Image.PreserveAspectFit
+                    mipmap: true
+                    Accessible.ignored: true
+                }
+                Rectangle {
+                    visible: brandName.visible
+                    implicitWidth: 1
+                    implicitHeight: 30
+                    color: theme.borderSubtle
+                    Layout.rightMargin: 7
+                }
+                Label {
+                    id: brandName
+                    text: brandMark.branded ? qsTr("fernweh") : qsTr("BDE fernweh")
+                    font.pixelSize: 22
+                    font.weight: Font.Bold
+                    font.letterSpacing: -0.5
+                    color: theme.textPrimary
+                    visible: toolBar.width >= 780
+                }
+                Label {
+                    id: plankVersionLabel
+                    text: SystemProperties.plankVersionString
+                    visible: !toolBar.compact
+                    color: theme.textDisabled
+                    font.pixelSize: 12
+                    Layout.rightMargin: theme.spaceMedium
+                    Layout.topMargin: 4
+                }
+                Item { Layout.fillWidth: true }
+            }
+// @fernweh-broker-begin
+            Rectangle {
+                visible: toolBar.local || toolBar.remote
+                radius: theme.radiusMedium
+                color: theme.surface
+                border.color: theme.borderSubtle
+                implicitHeight: 44
+                implicitWidth: switchRow.implicitWidth + 8
+                Row {
+                    id: switchRow
+                    anchors.centerIn: parent
+                    spacing: 2
+                    ToolbarAction {
+                        id: remoteButton
+                        glyph: "remote"
+                        text: qsTr("Remote")
+                        Accessible.name: qsTr("Remote access")
+                        Accessible.selected: toolBar.remote
+                        selectedTab: toolBar.remote
+                        flat: !toolBar.remote
+                        onClicked: if (!toolBar.remote) navigateTo("qrc:/gui/RemoteView.qml", "RemoteView")
+                    }
+                    ToolbarAction {
+                        id: localButton
+                        glyph: "local"
+                        text: qsTr("Local")
+                        Accessible.name: qsTr("Local workstations")
+                        Accessible.selected: toolBar.local
+                        selectedTab: toolBar.local
+                        flat: !toolBar.local
+                        onClicked: if (!toolBar.local) navigateTo("qrc:/gui/PcView.qml", "PcView")
+                    }
                 }
             }
-
-            Button {
-                text: qsTr("New connection")
-                onClicked: window.openNewConnection()
-            }
-
+// @fernweh-broker-end
             Label {
-                id: plankVersionLabel
-                text: qsTr("BDE fernweh %1").arg(SystemProperties.plankVersionString)
-                color: theme.textSecondary
-                font.pointSize: 9
-                font.weight: Font.Medium
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                Layout.maximumWidth: implicitWidth
+                text: stackView.currentItem ? stackView.currentItem.objectName : ""
+                visible: !toolBar.local && text.length > 0
+// @fernweh-broker-begin
+                         && !toolBar.remote
+// @fernweh-broker-end
+                font.pixelSize: 16
+                font.weight: Font.DemiBold
+                Layout.maximumWidth: Math.max(0, toolBar.width - 650)
                 elide: Text.ElideRight
-                horizontalAlignment: Qt.AlignLeft
-                verticalAlignment: Qt.AlignVCenter
             }
+            RowLayout {
+                id: connectionTools
+                spacing: theme.spaceSmall
+                Layout.fillWidth: true
+                Layout.minimumWidth: implicitWidth
+                Layout.preferredWidth: Math.max(implicitWidth, brandTools.implicitWidth)
+
+                Item { Layout.fillWidth: true }
+
+                PlankInternetStatus {
+                    id: networkStatus
+                    monitor: internetConnectivity
+                }
+
+                ToolbarAction {
+                    id: newConnectionButton
+                    text: qsTr("New connection")
+                    glyph: "new"
+                    iconOnly: toolBar.compact
+                    onClicked: window.openNewConnection()
+                }
+
+                NavigableToolButton {
+                    id: addPcButton
+                    visible: qmltypeof(stackView.currentItem, "PcView")
+
+                    iconSource:  "qrc:/res/ic_add_to_queue_white_48px.svg"
+
+                    ToolTip.delay: 1000
+                    ToolTip.timeout: 3000
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Add workstation") + (newPcShortcut.nativeText ? (" ("+newPcShortcut.nativeText+")") : "")
+
+                    onClicked: {
+                        addPcDialog.open()
+                    }
+
+                    Keys.onDownPressed: {
+                        stackView.currentItem.forceActiveFocus(Qt.TabFocus)
+                    }
+                }
+
+                NavigableToolButton {
+                    id: settingsButton
+
+                    iconSource:  "qrc:/res/settings.svg"
+
+                    onClicked: navigateTo("qrc:/gui/SettingsView.qml", "SettingsView")
+
+                    Keys.onDownPressed: {
+                        stackView.currentItem.forceActiveFocus(Qt.TabFocus)
+                    }
+
+                    Shortcut {
+                        id: settingsShortcut
+                        sequence: StandardKey.Preferences
+                        onActivated: settingsButton.clicked()
+                    }
+
+                    ToolTip.delay: 1000
+                    ToolTip.timeout: 3000
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Settings") + (settingsShortcut.nativeText ? (" ("+settingsShortcut.nativeText+")") : "")
+                }
+            }
+        }
 
 // @fernweh-broker-begin
-            Button {
+        RowLayout {
+            id: updateRow
+            visible: FernwehUpdater.available || FernwehUpdater.status !== ""
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.leftMargin: theme.spaceMedium
+            anchors.rightMargin: theme.spaceMedium
+            anchors.bottomMargin: theme.spaceSmall
+            spacing: theme.spaceMedium
+
+            Label {
+                text: FernwehUpdater.status
+                textFormat: Text.PlainText
+                color: theme.textSecondary
+                font.pixelSize: 13
+                Layout.minimumWidth: 0
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+            }
+
+            ToolbarAction {
                 visible: FernwehUpdater.available
                 enabled: !FernwehUpdater.busy
                 text: qsTr("Update to %1").arg(FernwehUpdater.version)
                 onClicked: FernwehUpdater.install()
             }
-
-            Label {
-                visible: FernwehUpdater.status !== ""
-                text: FernwehUpdater.status
-                color: theme.textSecondary
-                font.pointSize: 9
-                Layout.maximumWidth: 280
-                wrapMode: Text.WordWrap
-            }
-
-// @fernweh-broker-end
-            // This label will appear when the window gets too small and
-            // we need to ensure the toolbar controls don't collide
-            Label {
-                id: titleRowLabel
-                font.pointSize: titleLabel.font.pointSize
-                elide: Label.ElideRight
-                horizontalAlignment: Qt.AlignHCenter
-                verticalAlignment: Qt.AlignVCenter
-                Layout.fillWidth: true
-
-                // We need this label to always be visible so it can occupy
-                // the remaining space in the RowLayout. To "hide" it, we
-                // just set the text to empty string.
-                text: !titleLabel.visible && stackView.currentItem ? stackView.currentItem.objectName : ""
-            }
-
-            PlankInternetStatus {
-                monitor: internetConnectivity
-            }
-
-// @fernweh-broker-begin
-            NavigableToolButton {
-                id: localButton
-                visible: qmltypeof(stackView.currentItem, "RemoteView")
-
-                iconSource: "qrc:/res/workstations.svg"
-
-                ToolTip.delay: 1000
-                ToolTip.timeout: 3000
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Local workstations")
-
-                onClicked: navigateTo("qrc:/gui/PcView.qml", "PcView")
-
-                Keys.onDownPressed: {
-                    stackView.currentItem.forceActiveFocus(Qt.TabFocus)
-                }
-            }
-
-            NavigableToolButton {
-                id: remoteButton
-                visible: qmltypeof(stackView.currentItem, "PcView")
-
-                iconSource: "qrc:/res/remote.svg"
-
-                ToolTip.delay: 1000
-                ToolTip.timeout: 3000
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Remote access")
-
-                onClicked: navigateTo("qrc:/gui/RemoteView.qml", "RemoteView")
-
-                Keys.onDownPressed: {
-                    stackView.currentItem.forceActiveFocus(Qt.TabFocus)
-                }
-            }
-
-// @fernweh-broker-end
-            NavigableToolButton {
-                id: addPcButton
-                visible: qmltypeof(stackView.currentItem, "PcView")
-
-                iconSource:  "qrc:/res/ic_add_to_queue_white_48px.svg"
-
-                ToolTip.delay: 1000
-                ToolTip.timeout: 3000
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Add workstation") + (newPcShortcut.nativeText ? (" ("+newPcShortcut.nativeText+")") : "")
-
-                Shortcut {
-                    id: newPcShortcut
-                    sequence: StandardKey.New
-                    onActivated: addPcButton.clicked()
-                }
-
-                onClicked: {
-                    addPcDialog.open()
-                }
-
-                Keys.onDownPressed: {
-                    stackView.currentItem.forceActiveFocus(Qt.TabFocus)
-                }
-            }
-
-            NavigableToolButton {
-                id: settingsButton
-
-                iconSource:  "qrc:/res/settings.svg"
-
-                onClicked: navigateTo("qrc:/gui/SettingsView.qml", "SettingsView")
-
-                Keys.onDownPressed: {
-                    stackView.currentItem.forceActiveFocus(Qt.TabFocus)
-                }
-
-                Shortcut {
-                    id: settingsShortcut
-                    sequence: StandardKey.Preferences
-                    onActivated: settingsButton.clicked()
-                }
-
-                ToolTip.delay: 1000
-                ToolTip.timeout: 3000
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Settings") + (settingsShortcut.nativeText ? (" ("+settingsShortcut.nativeText+")") : "")
-            }
         }
+// @fernweh-broker-end
     }
 
     ErrorMessageDialog {

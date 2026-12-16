@@ -31,7 +31,7 @@ ToolButton {
 
     // This determines the size of the Material highlight. We increase it
     // from the default because we use larger than normal icons for TV readability.
-    Layout.preferredHeight: parent.height
+    Layout.preferredHeight: 40
 
     Keys.onReturnPressed: {
         clicked()

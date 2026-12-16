@@ -1,12 +1,43 @@
 #include <QtTest>
 
 #include "streamingpreferences.h"
+#include "../../app/streaming/bitratefeedback.h"
 
 class TestPlankBitrate : public QObject
 {
     Q_OBJECT
 
 private slots:
+    void replacementNeedsFreshConfirmation()
+    {
+        PlankBitrateFeedback rate;
+        rate.expect(50000);
+        QVERIFY(rate.confirm({50000, 50000, 60000}));
+        rate.reset();
+        QCOMPARE(rate.snapshot().applied, 0);
+        QVERIFY(!rate.confirm({50000, 50000, 60000}));
+        rate.expect(50000);
+        QVERIFY(rate.confirm({50000, 50000, 70000}));
+        QCOMPARE(rate.snapshot().peak, 70000);
+    }
+
+    void returningSliderDoesNotReusePreviousConfirmation()
+    {
+        PlankBitrateFeedback rate;
+        rate.expect(30000);
+        QVERIFY(rate.confirm({30000, 30000, 45000}));
+        rate.expect(50000);
+        QVERIFY(rate.snapshot().applied != 30000);
+        rate.expect(30000);
+        QVERIFY(!rate.confirm({50000, 50000, 60000}));
+        QCOMPARE(rate.snapshot().applied, 0);
+        QVERIFY(rate.confirm({30000, 25000, 35000}));
+        const auto reply = rate.snapshot();
+        QCOMPARE(reply.requested, 30000);
+        QCOMPARE(reply.applied, 25000);
+        QCOMPARE(reply.peak, 35000);
+    }
+
     void selectsCodecFamilyDefaults();
     void validatesCaptureProfileTuples();
     void validatesNvencH264VirtualModes();

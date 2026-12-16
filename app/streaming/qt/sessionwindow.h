@@ -68,7 +68,8 @@ public:
     void setLiveSession(bool live) { m_LiveSession = live; emit statusChanged(); }
     void setStatusText(const QString& text) { if (text != m_StatusText) { m_StatusText = text; emit statusChanged(); } }
     QVariantMap telemetry() const { return m_Telemetry; }
-    void setTelemetry(const QVariantMap& values) { if (m_Telemetry != values) { m_Telemetry = values; emit telemetryChanged(); } }
+    void setTelemetry(const QVariantMap& values);
+    void flushVideoReadouts();
     QString statisticsText() const { return m_StatisticsText; }
     void setStatisticsText(const QString& text) { m_StatisticsText = text; emit statisticsChanged(); }
     bool statisticsVisible() const { return m_StatisticsVisible; }
@@ -209,6 +210,7 @@ private:
     QString m_ScreensPromptText;
     QTimer m_RevealTimer;
     QTimer m_HideTimer;
+    QTimer m_ReadoutDeadline;
     QCursor m_RemoteCursor;
     QPointF m_Pointer;
     QPointF m_LastRemotePosition;
@@ -228,6 +230,7 @@ private:
     bool m_LiveSession = false;
     QString m_StatusText;
     QVariantMap m_Telemetry;
+    bool m_ReadoutsPending = false;
     QString m_StatisticsText;
     bool m_StatisticsVisible = false;
     QtTabletCursorItem* m_TabletCursor = nullptr;

@@ -55,7 +55,7 @@ bool FFmpegVideoDecoder::suspendForReconnect()
     m_LastFrameNumber = 0;
     m_ConsecutiveFailedDecodes = 0;
     m_FrameInfoQueue.clear();
-    m_LogNextLiveFrame = true;
+    m_LiveDecoded.store(false);
 
     qInfo("Paused FFmpeg decode while retaining the stream renderer");
     return true;
@@ -998,8 +998,8 @@ void FFmpegVideoDecoder::presentDecodedFrame(AVFrame* frame)
 
     m_ActiveWndVideoStats.decodedFrames++;
 
-    if (m_LogNextLiveFrame) {
-        m_LogNextLiveFrame = false;
+    if (!m_LiveDecoded.load(std::memory_order_relaxed)) {
+        m_LiveDecoded.store(true);
         qInfo("FFmpeg generation first decoded frame: size=%dx%d format=%d pts-ms=%lld",
               frame->width, frame->height, frame->format, static_cast<long long>(frame->pts));
     }

@@ -7,6 +7,7 @@
 #include <QString>
 
 #include "planktoolbarlogic.h"
+#include "bitratefeedback.h"
 #include "audio/microphone.h"
 #include "camera/camera.h"
 
@@ -42,7 +43,8 @@ public:
                           Overlay::OverlayManager& overlayManager,
                           SdlInputHandler& inputHandler,
                           StreamingPreferences& preferences,
-                          int initialBitrateKbps);
+                          int initialBitrateKbps,
+                          PlankBitrateFeedback& feedback);
     ~PlankToolbar();
 
     void setFileTransferState(bool supported, const QString& status);
@@ -50,6 +52,8 @@ public:
     void setRenderedStats(float fps, float videoMbps, float packetLossPercent,
                           std::uint32_t networkRttMs);
     void setAppliedBitrate(int requestedKbps, int appliedKbps, int peakKbps);
+    int bitrateKbps() const { return m_BitrateKbps; }
+    void setTransportAvailable(bool available);
     void setCameraState(bool supported, PlankCamera::State state);
     void setMicrophoneState(bool supported, PlankMicrophone::State state);
     Action update(Uint64 now, bool transportAvailable = true);
@@ -192,8 +196,7 @@ private:
     PlankToolbarLogic::ButtonRouter m_ButtonRouter;
     int m_BitrateKbps;
     int m_LastSentBitrateKbps;
-    int m_AppliedBitrateKbps;
-    int m_AppliedPeakKbps;
+    PlankBitrateFeedback& m_BitrateFeedback;
     float m_RenderedFps;
     float m_VideoMbps;
     float m_PacketLossPercent;

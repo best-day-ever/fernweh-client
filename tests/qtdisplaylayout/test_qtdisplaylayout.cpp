@@ -48,6 +48,44 @@ class QtDisplayLayoutTest : public QObject
 {
     Q_OBJECT
 private slots:
+    void restoreOnlySelectedSecondaryWindows()
+    {
+        struct Window {
+            bool visible = false;
+            bool fullscreen = false;
+            int shows = 0;
+            bool isVisible() const { return visible; }
+            void showSession(bool full) { visible = true; fullscreen = full; ++shows; }
+            void hide() { visible = false; }
+        };
+        for (bool fullscreen : {false, true}) {
+            Window primary, secondary;
+            QtPlannedWindows windows{false, false, fullscreen};
+            windows.update(primary, true, true);
+            windows.update(secondary, false, true);
+            QVERIFY(!primary.visible && !secondary.visible);
+
+            primary.visible = true;
+            windows.restoreSiblings = true;
+            for (int i = 1; i <= 3; ++i) {
+                secondary.hide();
+                windows.update(primary, true, true);
+                windows.update(secondary, false, true);
+                windows.update(secondary, false, true);
+                QCOMPARE(primary.shows, 0);
+                QCOMPARE(secondary.shows, i);
+                QVERIFY(secondary.visible);
+                QCOMPARE(secondary.fullscreen, fullscreen);
+            }
+            QVERIFY(!windows.update(secondary, false, false));
+            QVERIFY(!secondary.visible);
+            windows.collapsed = true;
+            QVERIFY(!windows.update(secondary, false, true));
+            QVERIFY(!secondary.visible);
+            QCOMPARE(secondary.shows, 3);
+        }
+    }
+
     void savedSelectionPrimaryAndPackedCropsBindByIdentity()
     {
         const auto plan = packedPlan();

@@ -1,5 +1,8 @@
-#include "sessionlifecycle.h"
 #pragma once
+
+#include "sessionlifecycle.h"
+#include "planksessionevents.h"
+#include "bitratefeedback.h"
 
 #include <QJsonObject>
 #include "sessiondiagnostics.h"
@@ -25,9 +28,11 @@
 #include <opus_multistream.h>
 #include "settings/streamingpreferences.h"
 #include "backend/nvhttp.h"
+#include "backend/hostrecovery.h"
 #include "backend/displayplanner.h"
 #include "backend/guidisplaysnapshot.h"
 #include "input/input.h"
+#include "input/inputrecovery.h"
 #include "video/decoder.h"
 #include "audio/renderers/renderer.h"
 #include "audio/microphone.h"
@@ -212,6 +217,7 @@ public:
     // signals; ordinary sessions keep their existing SDL event dispatch.
     static void requestSessionQuit(SessionDiagnostics::End reason = SessionDiagnostics::End::Unknown);
     static void requestDecoderReset();
+    bool remoteInputReady() const { return m_Lifecycle.inputReady(); }
     bool usesQtPresentation() const {
 #ifdef PLANK_QT_SESSION
         return true;
@@ -311,13 +317,15 @@ private:
     struct PlankReconnectState {
         bool openingDesktop = false;
         bool retainedRenderer = false;
-        bool inputCaptureWasActive = false;
         int videoFormat = 0;
         int videoWidth = 0;
         int videoHeight = 0;
         int videoFrameRate = 0;
     };
 
+    bool openingDesktop() const;
+    bool checkFirstPicture(quint64 now, bool visible, bool presented);
+    bool shouldProbeWorker(quint64 now) const;
     bool beginPlankReconnect(PlankReconnectState& state);
     void setPlankReconnectStatus(const char* text, bool warning);
 
@@ -379,6 +387,7 @@ private:
     void dispatchClipboardEvent(int code, std::uintptr_t generation = 0);
     void pollClipboardOnMainThread();
     bool clipboardSyncEnabled() const;
+    bool clipboardFocused() const;
 #ifdef PLANK_TRANSPORT
     bool beginFileClipboardPasteOnMainThread();
     bool deferTextClipboardPasteOnMainThread();
@@ -587,22 +596,22 @@ private:
     IFFmpegRendererFactory* m_RendererFactory = nullptr;
     std::mutex m_DecoderLock;
     bool m_AudioDisabled;
-    bool m_AudioMuted;
+    std::atomic_bool m_AudioMuted;
     // The retained SDL runtime also uses the Qt session's constructor. Keep
     // its invariant state here so frontend constructor changes cannot drop it.
     static constexpr Uint32 m_FullScreenFlag = SDL_WINDOW_FULLSCREEN;
     QWindow* m_QtWindow = nullptr;
     bool m_ThreadedExec = false;
-    bool m_UnexpectedTermination;
-    std::atomic_bool m_ReconnectRequested{false};
+    PlankSessionEvents::ControlEvents m_ControlEvents;
+    PlankInputRecovery m_InputRecovery;
     std::atomic<Uint64> m_DesktopHandoffNoticeDeadline {0};
     std::atomic<Uint64> m_DesktopHandoffRetryDeadline {0};
     std::atomic_bool m_AuthenticatedGreeter {false};
     std::atomic_bool m_ReconnectGreeterConfirmed {false};
     std::atomic<Uint64> m_LastPlankVideoReceived {0};
+    PlankHostRecovery::FirstPicture m_FirstPicture;
     QString m_PlankWorkerInstance;
     QString m_PlankHostCertificateSha256;
-    std::atomic_bool m_Reconnecting{false};
     std::atomic_bool m_ReconnectCancelled{false};
     PlankReconnectPolicy m_ReconnectPolicy;
     std::atomic_bool m_CanReconnect;
@@ -691,6 +700,7 @@ private:
     Uint64 m_LastAudioTelemetryTime;
 
     Overlay::OverlayManager m_OverlayManager;
+    PlankBitrateFeedback m_BitrateFeedback;
     std::unique_ptr<PlankToolbar> m_PlankToolbar;
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
     std::unique_ptr<ClipboardSync> m_ClipboardSync;
@@ -716,9 +726,6 @@ private:
     mutable std::mutex m_VideoPacketLossSamplesLock;
     VideoPacketLossPeakWindow m_VideoPacketLossPeakWindow;
     VideoPacketLossPeakWindow m_VideoPacketLossAfterFecPeakWindow;
-    std::atomic<int> m_ConfirmedBitrateRequestKbps {0};
-    std::atomic<int> m_ConfirmedBitrateAppliedKbps {0};
-    std::atomic<int> m_ConfirmedBitratePeakKbps {0};
     std::atomic<std::uint64_t> m_DecodedFrameSize {0};
 
     static CONNECTION_LISTENER_CALLBACKS k_ConnCallbacks;

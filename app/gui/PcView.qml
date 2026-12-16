@@ -20,12 +20,36 @@ CenteredGridView {
 
     focus: true
     activeFocusOnTab: true
-    topMargin: 24
+    topMargin: 38
+    horizontalMargin: minMargin
+    minMargin: Math.max(width < 850 ? 20 : 44, (width - 1100) / 2)
     bottomMargin: 24
     // A workstation is the primary object on this page, so let its row use
     // the complete content width instead of stopping at an arbitrary cap.
     cellWidth: availableWidth
-    cellHeight: 88
+    cellHeight: 100
+    header: Item {
+        width: pcGrid.cellWidth
+        height: 94
+        Column {
+            width: parent.width
+            spacing: 6
+            Label {
+                text: qsTr("Local workstations")
+                font.pixelSize: theme.titleSize
+                font.weight: Font.Bold
+                font.letterSpacing: -0.8
+                color: theme.textPrimary
+            }
+            Label {
+                text: qsTr("Select a workstation to connect. Right-click for more options.")
+                color: theme.textSecondary
+                font.pixelSize: theme.captionSize
+                width: parent.width
+                wrapMode: Text.Wrap
+            }
+        }
+    }
     Component.onCompleted: {
         // Don't show any highlighted item until interacting with them.
         // We do this here instead of onActivated to avoid losing the user's
@@ -140,7 +164,7 @@ CenteredGridView {
     delegate: NavigableItemDelegate {
         id: pcEntry
         width: pcGrid.cellWidth
-        height: 76
+        height: 90
         grid: pcGrid
         function sessionStatusText() {
             if (model.statusUnknown)
@@ -164,8 +188,8 @@ CenteredGridView {
             radius: theme.radiusMedium
             color: pcEntry.down ? theme.surfacePressed :
                    (pcEntry.hovered || pcEntry.highlighted ? theme.surfaceHover : theme.surface)
-            border.width: pcEntry.highlighted ? 1 : 0
-            border.color: theme.accent
+            border.width: 1
+            border.color: pcEntry.highlighted ? theme.accent : theme.borderSubtle
 
             Behavior on color {
                 ColorAnimation { duration: 90 }
@@ -174,19 +198,15 @@ CenteredGridView {
 
         property alias pcContextMenu : pcContextMenuLoader.item
 
-        Image {
+        WorkstationScreen {
             id: stateIcon
             anchors.left: parent.left
-            anchors.leftMargin: 18
+            anchors.leftMargin: 16
             anchors.verticalCenter: parent.verticalCenter
             visible: !model.statusUnknown
-            source: !model.online ? "qrc:/res/warning_FILL1_wght300_GRAD200_opsz24.svg" :
-                                    (!model.authorized ? "qrc:/res/baseline-lock-24px.svg" :
-                                                     "qrc:/res/baseline-check_circle_outline-24px.svg")
-            sourceSize {
-                width: 28
-                height: 28
-            }
+            online: model.online
+            occupied: model.inSession
+            locked: model.online && !model.authorized
         }
 
         BusyIndicator {
@@ -212,7 +232,8 @@ CenteredGridView {
                 width: parent.width
                 text: model.name
                 color: theme.textPrimary
-                font.pointSize: 16
+                font.pixelSize: theme.nameSize
+                textFormat: Text.PlainText
                 font.weight: Font.DemiBold
                 elide: Text.ElideRight
             }
@@ -220,6 +241,7 @@ CenteredGridView {
             Label {
                 width: parent.width
                 text: model.address ? model.address : qsTr("Address unavailable")
+                textFormat: Text.PlainText
                 color: theme.textSecondary
                 font.pointSize: 10
                 elide: Text.ElideRight
@@ -228,7 +250,7 @@ CenteredGridView {
 
         Column {
             id: workstationStatus
-            width: model.inSession && model.sessionUser ? 280 : 190
+            width: Math.min(parent.width * 0.4, model.inSession && model.sessionUser ? 280 : 190)
             anchors.right: parent.right
             anchors.rightMargin: 18
             anchors.verticalCenter: parent.verticalCenter
@@ -245,14 +267,15 @@ CenteredGridView {
                           model.inSession ? qsTr("In Session") : qsTr("Online")
                     color: model.statusUnknown ? theme.textSecondary :
                            !model.online ? theme.textDisabled :
-                           model.inSession ? theme.warning : theme.success
-                    font.pointSize: 11
+                           model.inSession ? theme.morning : theme.success
+                    font.pixelSize: theme.captionSize
                     font.weight: Font.DemiBold
                     Layout.minimumWidth: implicitWidth
                 }
                 Label {
                     visible: model.online && !model.statusUnknown && model.inSession && !!model.sessionUser
-                    text: " - " + (model.sessionUser || "")
+                    text: " · " + (model.sessionUser || "")
+                    textFormat: Text.PlainText
                     elide: Text.ElideRight
                     color: occupancyLabel.color
                     font: occupancyLabel.font
@@ -263,6 +286,7 @@ CenteredGridView {
 
             Label {
                 width: parent.width
+                textFormat: Text.PlainText
                 text: model.plankHostVersion ?
                           model.plankHostVersion : " "
                 color: theme.textSecondary

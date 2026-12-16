@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <atomic>
 
 #include <QSize>
 #include <Limelight.h>
@@ -96,7 +97,11 @@ typedef struct _WINDOW_STATE_CHANGE_INFO {
 } WINDOW_STATE_CHANGE_INFO, *PWINDOW_STATE_CHANGE_INFO;
 
 class IVideoDecoder {
+protected:
+    std::atomic_bool m_LiveDecoded{false};
 public:
+    bool hasDecodedLiveFrame() const { return m_LiveDecoded.load(); }
+    virtual bool hasPresentedLiveFrame() const { return false; }
     virtual ~IVideoDecoder() {}
     virtual void renderFrameOnMainThread() {}
     virtual void setHdrMode(bool) {}

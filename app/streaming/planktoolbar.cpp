@@ -84,7 +84,8 @@ PlankToolbar::PlankToolbar(
         Overlay::OverlayManager& overlayManager,
         SdlInputHandler& inputHandler,
         StreamingPreferences& preferences,
-        int initialBitrateKbps)
+        int initialBitrateKbps,
+        PlankBitrateFeedback& feedback)
     : m_Window(window),
       m_OverlayManager(overlayManager),
       m_InputHandler(inputHandler),
@@ -97,10 +98,7 @@ PlankToolbar::PlankToolbar(
       m_PointerInside(false),
       m_PointerInitialized(false),
       m_LocalPointerInteraction(false),
-      m_BitrateSupported(
-              (LiGetHostFeatureFlags() &
-               (LI_FF_DYNAMIC_VIDEO_BITRATE | LI_FF_ENCODER_TARGET_ACK)) ==
-              (LI_FF_DYNAMIC_VIDEO_BITRATE | LI_FF_ENCODER_TARGET_ACK)),
+      m_BitrateSupported(false),
       m_ReconnectPromptVisible(false),
       m_ReconnectPromptPointerInside(false),
       m_ReconnectPromptButtonDown(false),
@@ -126,8 +124,7 @@ PlankToolbar::PlankToolbar(
                            initialBitrateKbps,
                            BitrateMaximumKbps)),
       m_LastSentBitrateKbps(-1),
-      m_AppliedBitrateKbps(-1),
-      m_AppliedPeakKbps(-1),
+      m_BitrateFeedback(feedback),
       m_RenderedFps(0.0f),
       m_VideoMbps(0.0f),
       m_PacketLossPercent(-1.0f),
@@ -145,6 +142,7 @@ PlankToolbar::PlankToolbar(
     createWaylandToolbar();
     createWaylandReconnectPrompt();
 
+    setTransportAvailable(true);
     m_InputHandler.setLocalToolbarAvailable(true);
     notifyWindowChanged();
     redraw();
@@ -226,6 +224,14 @@ void PlankToolbar::setRenderedStats(
     m_NetworkRttMs = networkRttMs;
 }
 
+void PlankToolbar::setTransportAvailable(bool available)
+{
+    const auto flags = LI_FF_DYNAMIC_VIDEO_BITRATE | LI_FF_ENCODER_TARGET_ACK;
+    m_BitrateSupported = available && (LiGetHostFeatureFlags() & flags) == flags;
+    m_LastSentBitrateKbps = -1;
+    m_LastBitrateSendTime = m_LastBitrateChangeTime = 0;
+}
+
 void PlankToolbar::setAppliedBitrate(
         int requestedKbps, int appliedKbps, int peakKbps)
 {
@@ -239,8 +245,6 @@ void PlankToolbar::setAppliedBitrate(
         return;
     }
 
-    m_AppliedBitrateKbps = appliedKbps;
-    m_AppliedPeakKbps = peakKbps;
     if (appliedKbps != m_BitrateKbps) {
         m_BitrateKbps = appliedKbps;
     }
@@ -1595,7 +1599,7 @@ void PlankToolbar::queueBitrateRequest(Uint64 now, bool forceSend)
     if (!m_BitrateSupported) {
         return;
     }
-    if (m_BitrateKbps == m_AppliedBitrateKbps) {
+    if (m_BitrateKbps == m_BitrateFeedback.snapshot().applied) {
         return;
     }
     if (!forceSend &&
@@ -1606,6 +1610,7 @@ void PlankToolbar::queueBitrateRequest(Uint64 now, bool forceSend)
                                    BitrateSettleDelayMs))) {
         return;
     }
+    m_BitrateFeedback.expect(m_BitrateKbps);
     if (LiSetVideoBitrate(m_BitrateKbps) == 0) {
         m_LastSentBitrateKbps = m_BitrateKbps;
         m_LastBitrateSendTime = now;

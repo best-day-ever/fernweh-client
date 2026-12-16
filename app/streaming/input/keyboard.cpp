@@ -150,7 +150,7 @@ bool SdlInputHandler::handleCapturedMacKeyEvent(const SDL_Event& event)
 }
 #endif
 
-void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
+void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event, bool localOnly)
 {
 #ifdef Q_OS_MACOS
     if (m_MacKeyboardCapture->suppressSdlKeyEvent() || !hasMacStreamKeyboardFocus()) return;
@@ -163,6 +163,8 @@ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
         }
         return;
     }
+    // The replacement can already accept input while its renderer is starting.
+    if (localOnly || m_Reconnecting || !Session::get() || !Session::get()->remoteInputReady()) return;
     short keyCode;
     char modifiers;
     bool shouldNotConvertToScanCodeOnServer = false;
@@ -174,9 +176,7 @@ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
     }
 
 #if (defined(Q_OS_MACOS) || defined(Q_OS_WIN)) && defined(PLANK_TRANSPORT)
-    if (event->scancode == SDL_SCANCODE_V && !event->down &&
-            m_FilePasteKeyUpConsumed) {
-        m_FilePasteKeyUpConsumed = false;
+    if (event->scancode == SDL_SCANCODE_V && m_KeysDown.skipPasteRelease(event->down)) {
         return;
     }
     if (event->scancode == SDL_SCANCODE_V && event->down &&
@@ -186,7 +186,7 @@ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
             (Session::get()->beginFileClipboardPasteOnMainThread() ||
              (!m_ImmersiveKeyboardMode && Session::get()->deferTextClipboardPasteOnMainThread()))) {
         raiseAllKeys();
-        m_FilePasteKeyUpConsumed = true;
+        m_KeysDown.consumePasteRelease();
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "Preparing local file clipboard for remote paste");
         return;
@@ -477,17 +477,7 @@ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
         }
     }
 
-    // Track the key state so we always know which keys are down
-    if (event->down) {
-        m_KeysDown.insert(keyCode);
-    }
-    else {
-        m_KeysDown.remove(keyCode);
-    }
-
-    LiSendKeyboardEvent2(0x8000 | keyCode,
-                        event->down ?
-                            KEY_ACTION_DOWN : KEY_ACTION_UP,
-                        modifiers,
-                        shouldNotConvertToScanCodeOnServer ? SS_KBE_FLAG_NON_NORMALIZED : 0);
+    const auto key = m_KeysDown.update(keyCode,
+            shouldNotConvertToScanCodeOnServer ? SS_KBE_FLAG_NON_NORMALIZED : 0, event->down);
+    LiSendKeyboardEvent2(key.first, event->down ? KEY_ACTION_DOWN : KEY_ACTION_UP, modifiers, key.second);
 }

@@ -2,6 +2,7 @@
 
 #include "renderer.h"
 #include "dxgipresentation.h"
+#include "d3d11videoshaders.h"
 
 #include <d3d11_4.h>
 #include <dxgi1_6.h>
@@ -29,15 +30,6 @@ public:
     virtual bool needsTestFrame() override;
     virtual InitFailureReason getInitFailureReason() override;
 
-    enum PixelShaders {
-        GENERIC_YUV_420,
-        BT_601_LIMITED_YUV_420,
-        BT_2020_LIMITED_YUV_420,
-        GENERIC_AYUV,
-        GENERIC_Y410,
-        _COUNT
-    };
-
 private:
     static void lockContext(void* lock_ctx);
     static void unlockContext(void* lock_ctx);
@@ -47,7 +39,7 @@ private:
     bool setupVideoTexture(); // for !m_BindDecoderOutputTextures
     bool setupTexturePoolViews(AVD3D11VAFramesContext* frameContext); // for m_BindDecoderOutputTextures
     void renderOverlay(Overlay::OverlayType type);
-    void bindColorConversion(AVFrame* frame);
+    bool bindColorConversion(AVFrame* frame);
     void renderVideo(AVFrame* frame);
     bool checkDecoderSupport(IDXGIAdapter* adapter);
     bool createDeviceByAdapterIndex(int adapterIndex, bool* adapterNotFound = nullptr);
@@ -79,13 +71,15 @@ private:
     int m_DisplayHeight;
     int m_LastColorSpace;
     bool m_LastFullRange;
+    AVChromaLocation m_LastChromaLocation = AVCHROMA_LOC_UNSPECIFIED;
     AVColorTransferCharacteristic m_LastColorTrc;
 
     bool m_AllowTearing;
     DxgiPresentation m_Presentation;
     bool m_LastPresentationAccepted = false;
 
-    std::array<Microsoft::WRL::ComPtr<ID3D11PixelShader>, PixelShaders::_COUNT> m_VideoPixelShaders;
+    std::array<Microsoft::WRL::ComPtr<ID3D11PixelShader>, D3D11Video::ShaderCount> m_VideoPixelShaders;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> m_VideoConstants;
     Microsoft::WRL::ComPtr<ID3D11Buffer> m_VideoVertexBuffer;
 
     // Only valid if !m_BindDecoderOutputTextures

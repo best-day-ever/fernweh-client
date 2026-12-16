@@ -10,14 +10,15 @@ TextField {
 
     leftPadding: 12
     rightPadding: 12
-    implicitHeight: 38
+    implicitHeight: 40
+    hoverEnabled: true
     color: theme.textPrimary
     // Material floats the placeholder onto the top border once the field has
     // focus or text, which collides with this flat outline. Draw a plain hint
     // inside the field instead, shown only while the field is empty.
     placeholderTextColor: "transparent"
     selectionColor: theme.accent
-    selectedTextColor: "white"
+    selectedTextColor: theme.accentInk
 
     Text {
         x: control.leftPadding
@@ -36,7 +37,7 @@ TextField {
     background: Rectangle {
         color: theme.surfaceRaised
         radius: theme.radiusSmall
-        border.width: 1
-        border.color: control.activeFocus ? theme.accent : theme.border
+        border.width: control.activeFocus ? 2 : 1
+        border.color: control.activeFocus ? theme.accent : control.hovered ? theme.textDisabled : theme.border
     }
 }

@@ -19,6 +19,47 @@ private slots:
         QQuickStyle::setStyle("Material");
     }
 
+    void workstationSearchTracksNewAssignments()
+    {
+        QQmlEngine engine;
+        QSignalSpy warnings(&engine, &QQmlEngine::warnings);
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick 2.15
+            import QtQuick.Controls 2.15
+            import "qrc:/gui"
+            ApplicationWindow {
+                visible: true; width: 480; height: 100
+                WorkstationSearch { width: parent.width }
+            }
+        )", QUrl("qrc:/search-test.qml"));
+        QScopedPointer<QObject> root(component.create());
+        QVERIFY2(root, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow*>(root.data());
+        QVERIFY(window && QTest::qWaitForWindowExposed(window));
+        auto *field = root->findChild<QQuickItem*>("workstationSearch");
+        QVERIFY(field);
+        const QVariantMap a{{"name", "Paint 01"}, {"id", "a"}};
+        const QVariantMap b{{"name", "Paint 02"}, {"id", "b"}};
+        const QVariantMap c{{"name", "Edit"}, {"id", "c"}};
+        field->setProperty("hosts", QVariantList{a, b, c});
+        field->forceActiveFocus();
+        field->setProperty("text", QStringLiteral(" PAint "));
+        const auto results = [&] {
+            return engine.toScriptValue(field->property("matches")).toVariant().toList();
+        };
+        QTRY_COMPARE(results(), QVariantList({a, b}));
+        field->setProperty("hosts", QVariantList{b, c});
+        QTRY_COMPARE(results(), QVariantList({b}));
+        field->setProperty("hosts", QVariantList{c});
+        QTRY_VERIFY(results().isEmpty());
+        QVERIFY(field->isVisible());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_COMPARE(results(), QVariantList({c}));
+        QVERIFY(!field->isVisible());
+        QVERIFY(warnings.isEmpty());
+    }
+
     void connectedWorkstationCard()
     {
         QQmlEngine engine;

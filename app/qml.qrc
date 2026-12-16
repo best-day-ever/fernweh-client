@@ -37,6 +37,23 @@
         <file>gui/NavigableDialog.qml</file>
         <file>gui/CenteredGridView.qml</file>
         <file>gui/PlankTheme.qml</file>
+        <file>gui/PlankAction.qml</file>
+        <file>gui/WorkstationScreen.qml</file>
+        <file>gui/WorkstationSearch.qml</file>
+        <file>gui/icons/horizon.svg</file>
+        <file>gui/icons/morning.svg</file>
+        <file>gui/icons/midday.svg</file>
+        <file>gui/icons/night.svg</file>
+        <file>gui/icons/offline.svg</file>
+        <file>gui/icons/new.svg</file>
+        <file>gui/icons/refresh.svg</file>
+        <file>gui/icons/logout.svg</file>
+        <file>gui/icons/speed.svg</file>
+        <file>gui/icons/sliders.svg</file>
+        <file>gui/icons/search.svg</file>
+        <file>gui/icons/local.svg</file>
+        <file>gui/icons/remote.svg</file>
+        <file>gui/icons/close.svg</file>
         <file>gui/PlankVersionButton.qml</file>
         <file>gui/PlankInternetStatus.qml</file>
         <file>gui/PlankHostPolling.qml</file>
