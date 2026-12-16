@@ -70,6 +70,9 @@ QtSessionWindow::QtSessionWindow(QWindow* parent, QQuickRenderControl* renderCon
     m_RevealTimer.setSingleShot(true);
     m_RevealTimer.setInterval(EdgeDwellMs);
     m_HideTimer.setSingleShot(true);
+    m_ReadoutDeadline.setSingleShot(true);
+    m_ReadoutDeadline.setInterval(50);
+    connect(&m_ReadoutDeadline, &QTimer::timeout, this, &QtSessionWindow::flushVideoReadouts);
     m_HideTimer.setInterval(HideDelayMs);
     connect(&m_RevealTimer, &QTimer::timeout, this, [this] {
         if (m_PointerPresent && !m_Waiting && !m_RemoteButtons && !m_LocalButtons) {
@@ -195,6 +198,43 @@ void QtSessionWindow::setWaiting(bool waiting)
     m_RevealTimer.stop();
     updateCursor();
     emit waitingChanged();
+    if (!waiting) flushVideoReadouts();
+}
+
+void QtSessionWindow::setTelemetry(const QVariantMap& values)
+{
+    if (m_Telemetry == values) return;
+    // Only the four toolbar meters can wait. Controls, transfers and
+    // collaboration messages must update even when the toolbar is hidden.
+    const auto controls = [](QVariantMap map) {
+        map.remove(QStringLiteral("fps"));
+        map.remove(QStringLiteral("videoMbps"));
+        map.remove(QStringLiteral("loss"));
+        map.remove(QStringLiteral("rtt"));
+        return map;
+    };
+    const bool immediate = !m_LiveSession || controls(values) != controls(m_Telemetry);
+    m_Telemetry = values;
+    if (immediate) {
+        m_ReadoutDeadline.stop();
+        m_ReadoutsPending = false;
+        emit telemetryChanged();
+        return;
+    }
+
+    // Share the next video redraw. A quiet desktop still needs one update,
+    // and newer samples must not postpone it.
+    m_ReadoutsPending = true;
+    if (m_ToolbarVisible && !m_Waiting && !m_ReadoutDeadline.isActive())
+        m_ReadoutDeadline.start();
+}
+
+void QtSessionWindow::flushVideoReadouts()
+{
+    if (!m_ReadoutsPending || !m_ToolbarVisible || m_Waiting) return;
+    m_ReadoutDeadline.stop();
+    m_ReadoutsPending = false;
+    emit telemetryChanged();
 }
 
 void QtSessionWindow::setBitrateKbps(int kbps)
@@ -284,6 +324,7 @@ void QtSessionWindow::setToolbarVisible(bool visible)
 {
     if (m_ToolbarVisible == visible) return;
     m_ToolbarVisible = visible;
+    if (visible) flushVideoReadouts();
     emit toolbarChanged();
     updateCursor();
 }
@@ -507,6 +548,7 @@ void QtSessionWindow::keyPressEvent(QKeyEvent* event)
         return;
     }
     const auto id = keyIdentity(event);
+    if (!event->isAutoRepeat()) m_LocalShortcutKeys.remove(id);
     if (!m_RemoteKeys.contains(id) && event->isAutoRepeat()) {
         event->accept();
         return;

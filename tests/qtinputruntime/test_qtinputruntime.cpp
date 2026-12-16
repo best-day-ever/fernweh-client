@@ -171,6 +171,29 @@ private slots:
         f.input.handleCursorPosition(reinterpret_cast<const unsigned char*>(&packet),sizeof(packet));
         QCoreApplication::processEvents(); QCOMPARE(positions.size(),1);
     }
+    void lostShortcutReleaseDoesNotSwallowNextRemoteKeyUp()
+    {
+        Fixture f;
+#ifdef Q_OS_MACOS
+        constexpr quint32 scan = 2;
+#else
+        constexpr quint32 scan = KEY_D + 8;
+#endif
+        f.input.key(scan, Qt::Key_D, true, false,
+                    Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier);
+        // The local minimize shortcut can lose its release while unfocused.
+        f.input.setFocused(false);
+        f.input.setFocused(true);
+        QVERIFY(wire.isEmpty());
+        f.input.key(scan, Qt::Key_D, true, false, {});
+        f.input.key(scan, Qt::Key_D, false, false, {});
+        QCOMPARE(wire.size(), 2);
+        QCOMPARE(wire.first().a, 0x44);
+        QCOMPARE(wire.first().b, int(KEY_ACTION_DOWN));
+        QCOMPARE(wire.last().a, 0x44);
+        QCOMPARE(wire.last().b, int(KEY_ACTION_UP));
+    }
+
     void toolbarShortcutConsumesRepeatAndRelease()
     {
         Fixture f;

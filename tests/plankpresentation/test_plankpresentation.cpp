@@ -23,6 +23,7 @@ private slots:
     // Input geometry follows what the renderer draws (live drawable).
     void aspectFitMatchesRendererRounding();
     void fullscreenAfterStaleWindowedSnapshot();
+    void rebuiltSnapshotUsesNewDrawable();
     void windowedAfterStaleFullscreenSnapshot();
     void windowedStartMapsContentArea();
     void retinaWindowMapsThroughDrawable();
@@ -262,6 +263,28 @@ void TestPlankPresentation::aspectFitMatchesRendererRounding()
                                              QRect(0, 0, 100, 100)).isEmpty());
     QVERIFY(PlankPresentation::aspectFitRect(QSize(1920, 1080),
                                              QRect(0, 0, 0, 100)).isEmpty());
+}
+
+void TestPlankPresentation::rebuiltSnapshotUsesNewDrawable()
+{
+    const QSize stream(1920, 1080);
+    const QSize pixels(1600, 1600);
+    PlankPresentationLayout layout;
+    layout.canvasSize = stream;
+    layout.outputs.append({nullptr, QRect(QPoint(), stream), true});
+    QVERIFY(!layout.refreshSingleOutputCanvas(QSize(0, 0)));
+    QVERIFY(layout.refreshSingleOutputCanvas(pixels));
+    const auto geometry = PlankPresentation::outputGeometry(
+                layout, layout.outputs.first(), pixels / 2, pixels, false);
+    QPointF mapped;
+    QVERIFY(!PlankPresentation::mapWindowPointToStream(
+                QPointF(400, 50), geometry, stream, mapped, false));
+    QVERIFY(PlankPresentation::mapWindowPointToStream(
+                QPointF(400, 400), geometry, stream, mapped, false));
+    QCOMPARE(mapped, QPointF(960, 540));
+    layout.outputs.append({nullptr, QRect(QPoint(), stream), false});
+    QVERIFY(!layout.refreshSingleOutputCanvas(stream));
+    QCOMPARE(layout.canvasSize, pixels);
 }
 
 void TestPlankPresentation::fullscreenAfterStaleWindowedSnapshot()

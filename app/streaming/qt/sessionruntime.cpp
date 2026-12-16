@@ -54,7 +54,7 @@ QtSessionRuntime::QtSessionRuntime(Session* session) : QObject(session), m_Sessi
 #ifdef Q_OS_MACOS
     connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this] { updateFocus(); });
     m_Input->setNativeFocus([this] {
-        if (m_Session->m_Lifecycle.stopping()) return false;
+        if (!m_Session->m_Lifecycle.inputReady()) return false;
         for (const auto& shell : m_Windows)
             if (!shell->surface().displayMenuOpen() && shell->ownsKeyboard()) return true;
         return false;
@@ -140,7 +140,6 @@ QtSessionRuntime::QtSessionRuntime(Session* session) : QObject(session), m_Sessi
     connect(session, &Session::qtCollaborationChanged, this, [this] {
         m_Input->releaseAll();
         setInputEnabled(m_InputGrabbed);
-        updateFocus();
     }, Qt::QueuedConnection);
     connect(session, &Session::qtQuitRequested, this, &QtSessionRuntime::stop, Qt::QueuedConnection);
     connect(session, &Session::qtDecoderResetRequested, this, [this] { request(Command::ResetDecoder); }, Qt::QueuedConnection);
@@ -346,8 +345,10 @@ void QtSessionRuntime::addWindow(QScreen* screen, const QString& key, bool prima
     surface.installEventFilter(this);
     surface.setDisplayMode(canSpan, m_SpanDisplays);
     surface.setLiveSession(true);
+    connect(m_Presenter.get(), &QtVideoPresenter::liveFrameDelivered,
+            &surface, &QtSessionWindow::flushVideoReadouts);
     surface.setStatusText(tr("Connecting to workstation…"));
-    surface.setBitrateKbps(m_Session->m_PlankBitrateKbps);
+    surface.setBitrateKbps(m_TargetBitrate);
     surface.setPinned(m_Session->m_Preferences->plankToolbarPinned);
     surface.setStatisticsVisible(m_Session->m_Preferences->showPerformanceOverlay);
     surface.setDragMapper([this, &surface, owner = shell.get()](QPointF logical, QPointF& stream) {
@@ -431,7 +432,7 @@ void QtSessionRuntime::addWindow(QScreen* screen, const QString& key, bool prima
     connect(&surface, &QtSessionWindow::displayMenuChanged, this, &QtSessionRuntime::updateFocus);
     connect(&surface, &QtSessionWindow::minimizeRequested, this, &QtSessionRuntime::minimize);
     connect(&surface, &QtSessionWindow::inputRecaptureRequested, this, [this] {
-        if (!m_Session->m_Lifecycle.streaming() || m_Session->m_Lifecycle.stopping() || m_ReconnectNoticeDeadline) return;
+        if (!m_Session->m_Lifecycle.inputReady() || m_ReconnectNoticeDeadline) return;
         m_InputGrabbed = true;
         setInputEnabled(true);
     });
@@ -464,7 +465,15 @@ bool QtSessionRuntime::preparePresentation()
         emit s.displayLaunchError(tr("The owner's captured display is no longer available. Join the session again."));
         return false;
     }
-    return m_LayoutHandoff.request(this, [this, layout, displays] {
+    const int launchRate = s.m_StreamConfig.bitrate;
+    return m_LayoutHandoff.request(this, [this, layout, displays, launchRate] {
+        // Initialization can select a different profile after the windows
+        // have been created. Later layout changes retain the user's slider.
+        if (!m_Closing && m_Session->m_Lifecycle.state() == PlankSessionLifecycle::State::Starting) {
+            m_TargetBitrate = launchRate;
+            m_RecoveryBitrate.store(launchRate);
+            for (auto& shell : m_Windows) shell->surface().setBitrateKbps(launchRate);
+        }
         return !m_Closing && applyPresentation(layout, displays);
     });
 }
@@ -645,7 +654,10 @@ bool QtSessionRuntime::resetDecoder()
         s.m_ActiveVideoFrameRate, true, false, decoder, s.isIdentityGbrEnabledForFormat(s.m_ActiveVideoFormat),
         s.decoderCaptureSource(), s.decoderEncoderBackend(), m_Factory.get());
     if (!ready || m_Session->m_Lifecycle.stopping()) {
-        if (!ready) s.m_Diagnostics.end(SessionDiagnostics::End::DecoderFailed);
+        if (!ready && !s.m_Lifecycle.stopping() && !s.m_Lifecycle.replacementLost()) {
+            s.m_Diagnostics.end(SessionDiagnostics::End::DecoderFailed);
+            emit s.displayLaunchError(Session::decoderFailureMessage(s.m_ActiveVideoFormat));
+        }
         delete decoder; return false;
     }
     s.m_Diagnostics.decoderReady();
@@ -712,19 +724,30 @@ void QtSessionRuntime::workerMain()
             // decoder reset only if format/size changed; otherwise retain it.
             bool needsReset = false;
             ready = s.finishPlankReconnect(connected, state, &needsReset) && !m_Session->m_Lifecycle.stopping();
-            if (ready) m_Input->finishReconnect();
             if (ready) ready = preparePresentation();
             if (ready && needsReset) ready = resetDecoder();
             if (ready) ready = s.m_Lifecycle.recovered();
-            if (ready) publishStreaming();
+            if (ready) {
+                m_Input->finishReconnect();
+                publishStreaming();
+            } else if (s.m_Lifecycle.replacementLost()) {
+                s.m_Diagnostics.end(SessionDiagnostics::End::ReconnectFailed);
+                emit s.displayLaunchError(tr("The workstation disconnected while restoring the stream."));
+            }
         } else if (command == Command::ResetDecoder && s.m_Lifecycle.streaming()) {
             ready = resetDecoder();
             if (ready) publishStreaming();
         }
         if (!ready || m_Session->m_Lifecycle.stopping()) break;
         const auto now = PlankClock::milliseconds();
-        if (now >= nextProbe && !s.m_Lifecycle.recoveryPending() && s.m_CanReconnect.load() &&
-                PlankHostRecovery::videoSilent(now, s.m_LastPlankVideoReceived.load()) && !s.m_PlankWorkerInstance.isEmpty()) {
+        if (!s.m_FirstPicture.done() && s.m_Lifecycle.streaming()) {
+            if (!s.checkFirstPicture(now, m_PrimaryVisible.load(), m_Presenter->hasPresentedLiveFrame())) break;
+            if (s.m_Lifecycle.inputReady()) {
+                QMetaObject::invokeMethod(this, [this] { setInputEnabled(m_InputGrabbed); }, Qt::QueuedConnection);
+            }
+        }
+        if (now >= nextProbe && s.m_Lifecycle.streaming() && s.m_CanReconnect.load() &&
+                s.shouldProbeWorker(now) && !s.m_PlankWorkerInstance.isEmpty()) {
             nextProbe = now + PlankHostRecovery::ProbeIntervalMs;
             try {
                 NvHTTP http(s.m_Computer->activeAddress);
@@ -810,6 +833,8 @@ void QtSessionRuntime::setStreaming(QSize size)
 {
     if (!m_Session->m_Lifecycle.streaming() || m_Closing) return;
     const bool firstPresentation = !m_BaselineApplied;
+    m_LastSentBitrate = -1;
+    m_BitrateSent = m_BitrateChanged = 0;
     m_StreamSize = size;
     if (!m_DisplayNotice.isEmpty() && !m_DisplayNoticeDeadline)
         m_DisplayNoticeDeadline = PlankClock::milliseconds() + 12000;
@@ -850,9 +875,12 @@ void QtSessionRuntime::updateGeometry()
         return;
     }
     if (m_Layout.planned) {
+        const bool restore = m_ConnectionStarted && !m_LauncherDecisionPending &&
+            !m_Session->m_Lifecycle.stopping() && m_Windows.front()->isVisible();
+        const QtPlannedWindows windows{m_CollapsedDisplay, restore, m_Fullscreen};
         for (size_t index = 0; index < m_Windows.size(); ++index) {
             auto& shell = *m_Windows[index];
-            if (!m_Views.contains(&shell) || (m_CollapsedDisplay && index)) { shell.hide(); continue; }
+            if (!windows.update(shell, index == 0, m_Views.contains(&shell))) continue;
             const auto& view = m_Views[&shell];
             auto& surface = shell.surface();
             const QSize drawable(qRound(surface.width() * shell.devicePixelRatio()), qRound(surface.height() * shell.devicePixelRatio()));
@@ -916,20 +944,18 @@ void QtSessionRuntime::setStatus(const QString& text)
 
 void QtSessionRuntime::beginRecovery()
 {
-    m_ReconnectNoticeDeadline = PlankClock::milliseconds() + quint64(m_Session->m_Preferences->plankUnreachableTimeoutSeconds) * 1000;
-    if (m_Session->m_Preferences->plankUnreachableAction == StreamingPreferences::PLANK_UNREACHABLE_DISCONNECT)
-        m_Session->m_ReconnectPolicy.allowUntil(m_ReconnectNoticeDeadline);
-    else
-        // The timeout reveals a status dialog; it does not suspend recovery.
-        // The shared worker retains cancellation, bounded requests, retry delay,
-        // terminal authentication errors and protection against silent takeover.
-        m_Session->m_ReconnectPolicy.allowContinuously();
+    const auto& prefs = *m_Session->m_Preferences;
+    m_ReconnectNoticeDeadline = m_Session->m_ReconnectPolicy.startRecovery(
+                PlankClock::milliseconds(), quint64(prefs.plankUnreachableTimeoutSeconds) * 1000,
+                prefs.plankUnreachableAction == StreamingPreferences::PLANK_UNREACHABLE_DISCONNECT,
+                m_Session->openingDesktop());
     for (auto& shell : m_Windows) shell->surface().setWaiting(false);
 }
 
 void QtSessionRuntime::setInputEnabled(bool enabled)
 {
-    enabled = enabled && m_Session->m_CollaborationPermission.load() != PlankCollaboration::View;
+    enabled = enabled && m_Session->m_Lifecycle.inputReady() &&
+              m_Session->m_CollaborationPermission.load() != PlankCollaboration::View;
     for (auto& shell : m_Windows) shell->surface().setRemoteInputEnabled(enabled);
     m_Input->setEnabled(enabled);
     updateFocus();
@@ -939,19 +965,30 @@ void QtSessionRuntime::updateFocus()
 {
 #ifdef Q_OS_MACOS
     if (m_PointerWindow && !m_PointerWindow->ownsKeyboard()) m_Input->releaseAll();
-#endif
+#else
     auto* focused = QGuiApplication::focusWindow();
+#endif
+    bool streamFocused = false;
     bool active = false;
-    for (const auto& shell : m_Windows)
-        active |= !shell->surface().displayMenuOpen() &&
-                  (focused == shell.get() || focused == &shell->surface());
+    for (const auto& shell : m_Windows) {
+#ifdef Q_OS_MACOS
+        if (shell->ownsKeyboard()) {
+#else
+        if (focused == shell.get() || focused == &shell->surface()) {
+#endif
+            streamFocused = true;
+            active = !shell->surface().displayMenuOpen();
+            break;
+        }
+    }
+    m_Session->m_AudioMuted.store(m_Session->m_Preferences->muteOnFocusLoss && !streamFocused);
     m_Input->setFocused(active && !m_Session->m_Lifecycle.stopping());
 #ifdef Q_OS_MACOS
-    m_Session->m_QtClipboardFocused.store(active && m_Session->m_Lifecycle.streaming() && !m_Session->m_Lifecycle.stopping());
+    m_Session->m_QtClipboardFocused.store(active && m_Session->m_Lifecycle.inputReady());
 #endif
     const auto policy = m_CapturePolicy;
     const bool fullscreen = !m_Windows.empty() && m_Windows.front()->windowState() == Qt::WindowFullScreen;
-    const bool captureAllowed = m_Session->m_Lifecycle.streaming() && m_InputGrabbed && !m_Session->m_Lifecycle.stopping() &&
+    const bool captureAllowed = m_Session->m_Lifecycle.inputReady() && m_InputGrabbed &&
         m_Session->m_CollaborationPermission.load() != PlankCollaboration::View &&
         (policy == StreamingPreferences::CSK_ALWAYS || (policy == StreamingPreferences::CSK_FULLSCREEN && fullscreen));
 #ifdef Q_OS_MACOS
@@ -967,7 +1004,7 @@ void QtSessionRuntime::updateFocus()
     for (auto& shell : m_Windows)
         if (focused == shell.get() || focused == &shell->surface()) focusedShell = shell.get();
     m_WindowGuard->setWindows(focusedShell, focusedShell ? &focusedShell->surface() : nullptr);
-    m_WindowGuard->setPolicy(grab, active && m_Session->m_Lifecycle.streaming() && m_InputGrabbed && m_ConfinePointer &&
+    m_WindowGuard->setPolicy(grab, active && m_Session->m_Lifecycle.inputReady() && m_InputGrabbed && m_ConfinePointer &&
         fullscreen && QGuiApplication::screens().size() == 1);
     // The Wayland shortcut inhibitor is attached separately to Qt's surface.
     // XCB implements this public Qt API directly.
@@ -1105,19 +1142,23 @@ void QtSessionRuntime::toggleImmersiveMouse(QtPlatformSessionShell* source)
 void QtSessionRuntime::tick()
 {
     if (m_Session->m_Lifecycle.stopping()) return;
+    m_PrimaryVisible.store(!m_Windows.empty() && m_Windows.front()->isExposed() &&
+                           m_Windows.front()->isVisible() && m_Windows.front()->windowState() != Qt::WindowMinimized);
     if (m_Session->m_GuiDisplaySnapshot.requested())
         m_Session->m_GuiDisplaySnapshot.publish(ClientDisplayProbe::probe());
 #ifdef Q_OS_MACOS
     m_Session->pollClipboardOnMainThread();
 #endif
     if (m_Session->m_ReconnectGreeterConfirmed.exchange(false)) setStatus(tr("Returning to the sign-in screen…"));
+    if (m_Session->m_Lifecycle.streaming()) m_ReconnectNoticeDeadline = 0;
     if (m_ReconnectNoticeDeadline && PlankClock::milliseconds() >= m_ReconnectNoticeDeadline) {
         m_ReconnectNoticeDeadline = 0;
         if (m_Session->m_Preferences->plankUnreachableAction == StreamingPreferences::PLANK_UNREACHABLE_DISCONNECT) {
+            if (!m_Session->m_Lifecycle.timeoutRecovery()) return;
             m_Session->m_Diagnostics.end(SessionDiagnostics::End::ReconnectTimeout);
             stop();
             return;
-        } else {
+        } else if (m_Session->m_Lifecycle.recoveryPending()) {
             qInfo("PLANK Qt waiting for workstation; automatic recovery remains active");
             setInputEnabled(false);
             for (auto& shell : m_Windows) shell->surface().setWaiting(true);
@@ -1131,25 +1172,27 @@ void QtSessionRuntime::tick()
         setStatus(m_Presenter->hasPresentedLiveFrame() ? QString() : tr("Connecting to workstation…"));
     }
     const auto now = PlankClock::milliseconds();
-    const auto requested = m_Session->m_ConfirmedBitrateRequestKbps.load();
-    const auto applied = m_Session->m_ConfirmedBitrateAppliedKbps.load();
-    if (requested == m_TargetBitrate && applied > 0 && applied != m_TargetBitrate) {
+    const auto rate = m_Session->m_BitrateFeedback.snapshot();
+    const auto applied = rate.applied;
+    const bool streaming = m_Session->m_Lifecycle.streaming();
+    if (streaming && rate.requested == m_TargetBitrate && applied > 0 && applied != m_TargetBitrate) {
         m_TargetBitrate = applied; m_RecoveryBitrate.store(applied);
         for (auto& shell : m_Windows) shell->surface().setBitrateKbps(applied);
     }
     const auto flags = LI_FF_DYNAMIC_VIDEO_BITRATE | LI_FF_ENCODER_TARGET_ACK;
-    const bool rateSupported = (LiGetHostFeatureFlags() & flags) == flags;
-    if (m_Session->m_Lifecycle.streaming() && rateSupported && m_TargetBitrate != applied && now >= m_BitrateChanged + 250 &&
+    const bool rateSupported = streaming && (LiGetHostFeatureFlags() & flags) == flags;
+    if (rateSupported && m_TargetBitrate != applied && now >= m_BitrateChanged + 250 &&
         now >= m_BitrateSent + (m_LastSentBitrate == m_TargetBitrate ? 1000 : 250)) {
+        m_Session->m_BitrateFeedback.expect(m_TargetBitrate);
         if (LiSetVideoBitrate(m_TargetBitrate) == 0) { m_LastSentBitrate = m_TargetBitrate; m_BitrateSent = now; }
     }
     QVariantMap telemetry{{QStringLiteral("fps"), m_Session->m_CurrentRenderedFps.load()},
         {QStringLiteral("videoMbps"), m_Session->m_CurrentVideoMbps.load()},
         {QStringLiteral("loss"), m_Session->currentVideoFecLoss().before},
         {QStringLiteral("rtt"), m_Session->currentNetworkRttMs()},
-        {QStringLiteral("bitrateEnabled"), rateSupported && m_Session->m_Lifecycle.streaming()},
-        {QStringLiteral("bitrateConfirmed"), requested == m_TargetBitrate && applied == m_TargetBitrate},
-        {QStringLiteral("peakKbps"), m_Session->m_ConfirmedBitratePeakKbps.load()}};
+        {QStringLiteral("bitrateEnabled"), rateSupported},
+        {QStringLiteral("bitrateConfirmed"), rateSupported && applied == m_TargetBitrate},
+        {QStringLiteral("peakKbps"), rate.peak}};
     {
         std::unique_lock<std::mutex> lock(m_Session->m_MicrophoneMutex, std::try_to_lock);
         if (lock.owns_lock()) {

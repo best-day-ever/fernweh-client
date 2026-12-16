@@ -1,26 +1,38 @@
 import QtQuick 2.9
 
 QtObject {
-    readonly property color canvas: "#2D3035"
-    readonly property color chrome: "#393D43"
-    readonly property color surface: "#34383E"
-    readonly property color surfaceRaised: "#3B4047"
-    readonly property color surfaceHover: "#41464D"
-    readonly property color surfacePressed: "#484E56"
-    readonly property color border: "#555B64"
-    readonly property color borderSubtle: "#444951"
-    readonly property color accent: "#5A9CE6"
-    readonly property color accentSoft: "#34475D"
-    readonly property color textPrimary: "#F1F3F5"
-    readonly property color textSecondary: "#B7BDC5"
-    readonly property color textDisabled: "#7E858E"
-    readonly property color success: "#34C76E"
-    readonly property color warning: "#E2AC4B"
-    readonly property color danger: "#EF5858"
+    readonly property color morning: "#EA9CBE"
+    readonly property color midday: "#D2E9DF"
+    readonly property color night: "#6D6DB0"
+    readonly property color navy: "#000032"
+    readonly property color canvas: navy
+    readonly property color chrome: navy
+    readonly property color surface: "#101044"
+    readonly property color surfaceRaised: "#19194F"
+    readonly property color surfaceHover: "#22225E"
+    readonly property color surfacePressed: "#30306D"
+    readonly property color border: "#8181B8"
+    readonly property color borderSubtle: "#353568"
+    readonly property color accent: morning
+    readonly property color accentHover: "#F5B7D1"
+    readonly property color accentPressed: "#DA85AA"
+    readonly property color accentSoft: "#472144"
+    readonly property color accentInk: navy
+    readonly property color textPrimary: "#FFFFFF"
+    readonly property color textSecondary: "#CBCBE3"
+    readonly property color textDisabled: "#A6A6CB"
+    readonly property color success: midday
+    readonly property color shared: "#B5B5FF"
+    readonly property color warning: "#FFD396"
+    readonly property color danger: "#FFA8AE"
 
-    readonly property int radiusSmall: 4
-    readonly property int radiusMedium: 6
-    readonly property int radiusLarge: 8
+    readonly property int titleSize: 36
+    readonly property int nameSize: 18
+    readonly property int bodySize: 15
+    readonly property int captionSize: 14
+    readonly property int radiusSmall: 5
+    readonly property int radiusMedium: 8
+    readonly property int radiusLarge: 12
     readonly property int spaceSmall: 6
     readonly property int spaceMedium: 12
     readonly property int spaceLarge: 20

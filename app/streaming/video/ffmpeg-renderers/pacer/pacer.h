@@ -41,6 +41,7 @@ public:
     void renderOnMainThread();
 
     void discardQueuedFrames();
+    bool hasPresentedLiveFrame() const { return m_Presented.load(); }
 
 private:
     friend class TestPacerShutdown;
@@ -54,7 +55,7 @@ private:
 
     void enqueueFrameForRenderingAndUnlock(AVFrame* frame);
 
-    void renderFrame(AVFrame* frame);
+    void renderFrame(AVFrame* frame, uint64_t generation);
 
     enum class DropReason {
         PacingCatchUp,
@@ -71,6 +72,8 @@ private:
     QQueue<int> m_PacingQueueHistory;
     QQueue<int> m_RenderQueueHistory;
     QMutex m_FrameQueueLock;
+    uint64_t m_Generation = 0; // protected by m_FrameQueueLock
+    std::atomic_bool m_Presented{false};
     QWaitCondition m_RenderQueueNotEmpty;
     QWaitCondition m_PacingQueueNotEmpty;
     QWaitCondition m_VsyncSignalled;

@@ -857,9 +857,7 @@ void PlVkRenderer::waitToRender()
     if (pl_gpu_is_failed(m_Vulkan->gpu)) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                      "GPU is in failed state. Recreating renderer.");
-        SDL_Event event;
-        event.type = SDL_EVENT_RENDER_DEVICE_RESET;
-        SDL_PushEvent(&event);
+        Session::requestDecoderReset();
         return;
     }
 
@@ -1107,9 +1105,7 @@ void PlVkRenderer::renderFrame(AVFrame *frame)
     unmapAvFrameFromPlacebo(&mappedFrame, importedHostFrame);
 
     if (rendererResetRequired) {
-        SDL_Event event = {};
-        event.type = SDL_EVENT_RENDER_DEVICE_RESET;
-        SDL_PushEvent(&event);
+        Session::requestDecoderReset();
     }
 }
 

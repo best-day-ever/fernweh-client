@@ -875,13 +875,13 @@ int main(int argc, char *argv[])
 
     // These are defaults that we allow the user to override
     if (!qEnvironmentVariableIsSet("QT_QUICK_CONTROLS_MATERIAL_ACCENT")) {
-        qputenv("QT_QUICK_CONTROLS_MATERIAL_ACCENT", "#5A9CE6");
+        qputenv("QT_QUICK_CONTROLS_MATERIAL_ACCENT", "#EA9CBE");
     }
     if (!qEnvironmentVariableIsSet("QT_QUICK_CONTROLS_MATERIAL_VARIANT")) {
         qputenv("QT_QUICK_CONTROLS_MATERIAL_VARIANT", "Dense");
     }
     if (!qEnvironmentVariableIsSet("QT_QUICK_CONTROLS_MATERIAL_PRIMARY")) {
-        qputenv("QT_QUICK_CONTROLS_MATERIAL_PRIMARY", "#393D43");
+        qputenv("QT_QUICK_CONTROLS_MATERIAL_PRIMARY", "#000032");
     }
 
     QQmlApplicationEngine engine;
@@ -927,6 +927,7 @@ int main(int argc, char *argv[])
         }
     }
 
+    engine.rootContext()->setContextProperty("hasLauncherLogo", QFile::exists(":/brand/launcher.png"));
     engine.rootContext()->setContextProperty("initialView", initialView);
     engine.rootContext()->setContextProperty("showOnboarding", showOnboarding);
     auto* internetConnectivity = new InternetConnectivity(PlankClientPolicy().internetCheck(), &engine);

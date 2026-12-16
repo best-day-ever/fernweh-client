@@ -120,6 +120,7 @@ private slots:
     void init() { PlankVideoPipeline::reset(); }
     void uninitializedCleanup();
     void mainThreadCleanup();
+    void oldRenderCannotPresentForReplacement();
     void videoClockSurvivesRenderer_data();
     void videoClockSurvivesRenderer();
     void idleRenderThread();
@@ -171,6 +172,42 @@ void TestPacerShutdown::mainThreadCleanup()
     QCOMPARE(renderer.cleanupThread, SDL_GetCurrentThreadID());
     QCOMPARE(releases.load(), 2);
     SDL_FlushEvent(SDL_EVENT_USER);
+}
+
+void TestPacerShutdown::oldRenderCannotPresentForReplacement()
+{
+    Watchdog watchdog;
+    VIDEO_STATS stats {};
+    Renderer renderer;
+    renderer.blockRender = true;
+    std::atomic<int> releases {0};
+    Pacer pacer(&renderer, &stats);
+    QVERIFY(pacer.initialize(nullptr, 60, false));
+    acquire(renderer.waitEntered);
+    PlankAvSync::publishVideoClock(1000, SDL_GetTicks());
+    auto* old = frameWithReleaseCounter(releases);
+    old->pts = 1234;
+    pacer.submitFrame(old);
+    acquire(renderer.renderEntered);
+    pacer.discardQueuedFrames();
+    renderer.renderRelease.release();
+    acquire(renderer.waitEntered);
+    QVERIFY(!pacer.hasPresentedLiveFrame());
+    QVERIFY(!PlankAvSync::readVideoClock().valid);
+    QCOMPARE(stats.renderedFrames, uint32_t(0));
+    auto* fresh = frameWithReleaseCounter(releases);
+    fresh->pts = 44;
+    pacer.submitFrame(fresh);
+    acquire(renderer.renderEntered);
+    renderer.renderRelease.release();
+    acquire(renderer.waitEntered);
+    QVERIFY(pacer.hasPresentedLiveFrame());
+    QCOMPARE(PlankAvSync::readVideoClock().mediaTimeMs, int64_t(44));
+    QCOMPARE(stats.renderedFrames, uint32_t(1));
+    pacer.discardQueuedFrames();
+    QVERIFY(!PlankAvSync::readVideoClock().valid);
+    QVERIFY(!pacer.hasPresentedLiveFrame());
+    QCOMPARE(releases.load(), 2);
 }
 
 void TestPacerShutdown::videoClockSurvivesRenderer_data()
@@ -452,6 +489,7 @@ void TestPacerShutdown::deferredPresentationPreservesVideoClock()
         pacer.submitFrame(frame);
         pacer.renderOnMainThread();
         const auto deferred = PlankAvSync::readVideoClock();
+        QVERIFY(!pacer.hasPresentedLiveFrame());
         QCOMPARE(renderer.renders, 1);
         QCOMPARE(stats.renderedFrames, uint32_t(0));
         QCOMPARE(deferred.valid, before.valid);
@@ -468,6 +506,7 @@ void TestPacerShutdown::deferredPresentationPreservesVideoClock()
         pacer.renderOnMainThread();
         QCOMPARE(stats.renderedFrames, uint32_t(1));
         const auto accepted = PlankAvSync::readVideoClock();
+        QVERIFY(pacer.hasPresentedLiveFrame());
         QVERIFY(accepted.valid);
         QCOMPARE(accepted.mediaTimeMs, int64_t(6789));
         QCOMPARE(releases.load(), 2);

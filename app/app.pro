@@ -385,11 +385,14 @@ HEADERS += \
     backend/internetconnectivity.h \
     streaming/avsynccontroller.h \
     streaming/input/input.h \
+    streaming/input/inputrecovery.h \
+    streaming/input/pressedkeys.h \
     streaming/input/immersivemouse.h \
     streaming/input/plankpointerlogic.h \
     streaming/input/plankmousemotion.h \
     streaming/session.h \
     streaming/sessiondiagnostics.h \
+    streaming/bitratefeedback.h \
     streaming/planksessionevents.h \
     streaming/planksessionhotkeys.h \
     streaming/plankdisplaymode.h \
@@ -636,6 +639,7 @@ win32:!winrt {
     HEADERS += \
         streaming/video/ffmpeg-renderers/dxva2.h \
         streaming/video/ffmpeg-renderers/d3d11va.h \
+        streaming/video/ffmpeg-renderers/d3d11videoshaders.h \
         streaming/video/ffmpeg-renderers/pacer/dxvsyncsource.h
 }
 macx {

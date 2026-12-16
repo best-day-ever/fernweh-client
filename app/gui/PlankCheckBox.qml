@@ -20,14 +20,22 @@ CheckBox {
         color: control.checked ? theme.accent :
                (control.hovered ? theme.surfacePressed : theme.surfaceRaised)
         border.width: 1
-        border.color: control.visualFocus ? theme.accent :
-                      (control.checked ? theme.accent : theme.border)
+        border.color: control.checked ? theme.accent : theme.border
+        Rectangle {
+            visible: control.visualFocus
+            anchors.fill: parent
+            anchors.margins: -4
+            color: "transparent"
+            border.color: theme.midday
+            border.width: 2
+            radius: 5
+        }
 
         Text {
             anchors.centerIn: parent
             text: "✓"
             visible: control.checked
-            color: "white"
+            color: theme.accentInk
             font.pixelSize: 13
             font.weight: Font.Bold
         }

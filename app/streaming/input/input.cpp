@@ -300,8 +300,7 @@ void SdlInputHandler::setWindow(SDL_Window *window)
                     if (!bridge->changed.wait_until(state, deadline, [&] { return !bridge->captured.load(); })) return false;
                 }
             }, [bridge] { bridge->wire.unlock(); }));
-        m_WindowsRawWacomInput->setActive(
-            (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0);
+        refreshTabletFocus();
     }
 #endif
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
@@ -327,8 +326,7 @@ void SdlInputHandler::setWindow(SDL_Window *window)
                                    packet.rotation, packet.tilt);
                 },
                 requestTabletCursor));
-            m_SdlPenInput->setActive(
-                (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0);
+            refreshNormalizedPen();
         }
         else {
             SDL_LogError(SDL_LOG_CATEGORY_INPUT,
@@ -600,20 +598,9 @@ void SdlInputHandler::applyPendingTabletCursorActivation()
 
 void SdlInputHandler::raiseAllKeys()
 {
-    if (m_KeysDown.isEmpty()) {
-        return;
-    }
-
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "Raising %d keys",
-                (int)m_KeysDown.count());
-
-    for (auto keyDown : std::as_const(m_KeysDown)) {
-        LiSendKeyboardEvent(keyDown, KEY_ACTION_UP, 0);
-    }
-
-    m_KeysDown.clear();
-    m_FilePasteKeyUpConsumed = false;
+    m_KeysDown.releaseAll([](short key, char flags) {
+        LiSendKeyboardEvent2(key, KEY_ACTION_UP, 0, flags);
+    });
 }
 
 void SdlInputHandler::notifyMouseLeave()
@@ -743,6 +730,7 @@ void SdlInputHandler::handleRawHidControl(const unsigned char* data,
 
 void SdlInputHandler::beginRawHidReconnect()
 {
+    m_Reconnecting = true;
     cancelImmersiveMouse();
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
     if (m_SdlPenInput) m_SdlPenInput->setActive(false);
@@ -765,6 +753,7 @@ void SdlInputHandler::beginRawHidReconnect()
 
 void SdlInputHandler::finishRawHidReconnect()
 {
+    m_Reconnecting = false;
 #ifdef Q_OS_WIN
     if (m_WindowsRawWacomInput) m_WindowsRawWacomInput->finishReconnect();
 #endif
@@ -792,7 +781,7 @@ void SdlInputHandler::resetRemoteCursorPositionEpoch()
     // has stopped or the new worker's positions will be rejected until its
     // counter catches up.
     hideSharedPointer();
-    m_RemoteCursorMailbox.resetPositionEpoch();
+    resetCursorMailbox();
 
     m_AppliedRemoteCursorPosition = {};
     m_AppliedRemoteCursorPositionValid = false;
@@ -904,7 +893,8 @@ bool SdlInputHandler::isSystemKeyCaptureActive()
 void SdlInputHandler::setCaptureActive(bool active)
 {
     if (!active) cancelImmersiveMouse();
-    active = active && !m_ViewOnly;
+    active = active && !m_ViewOnly && !m_Reconnecting;
+    if (active && (!Session::get() || !Session::get()->remoteInputReady())) return;
     if (active) {
         setCursorVisible(m_LocalCursorSupported ?
                              (!m_MouseWasInVideoRegion || m_RemoteCursorVisible) :

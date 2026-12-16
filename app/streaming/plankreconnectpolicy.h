@@ -21,8 +21,8 @@ public:
     // A greeter handoff deliberately stops the old Host worker. Give the new
     // worker and its first authenticated launch time before auto-disconnecting.
     // Ask mode still reports a delay at the user's configured time.
-    uint64_t startSdlRecovery(uint64_t now, uint64_t timeoutMs,
-                              bool disconnectOnTimeout, bool openingDesktop)
+    uint64_t startRecovery(uint64_t now, uint64_t timeoutMs,
+                           bool disconnectOnTimeout, bool openingDesktop)
     {
         constexpr uint64_t DesktopHandoffTimeoutMs = 60000;
         if (disconnectOnTimeout && openingDesktop) {

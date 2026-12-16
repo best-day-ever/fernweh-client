@@ -7,7 +7,12 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 import xml.etree.ElementTree as ET
+
+# Apple make 3.81 compares whole seconds. A changed input must sort after
+# all objects left by the preceding qmake build, even on a fast profile switch.
+_BUILD_SECOND = int(time.time())
 
 BROKER_RESOURCES = {
     "backend/fernweh-install-update.ps1", "gui/RemoteView.qml",
@@ -111,11 +116,19 @@ def profile_qml(source, enabled):
 
 def write_if_changed(path, content):
     path.parent.mkdir(parents=True, exist_ok=True)
-    if not path.exists() or path.read_text(encoding="utf-8") != content:
-        path.write_text(content, encoding="utf-8")
+    if path.exists():
+        if path.read_text(encoding="utf-8") == content:
+            return
+        if sys.platform == "darwin":
+            # Share one boundary across generated headers, QML and resources.
+            # Fresh builds and unchanged configurations never wait.
+            now = time.time()
+            if int(now) == _BUILD_SECOND:
+                time.sleep(_BUILD_SECOND + 1 - now)
+    path.write_text(content, encoding="utf-8")
 
 
-def resources(output, enabled):
+def resources(output, enabled, launcher_logo=""):
     app = Path(__file__).resolve().parents[1] / "app"
     document = ET.parse(app / "qml.qrc")
     for group in document.getroot():
@@ -131,6 +144,20 @@ def resources(output, enabled):
                 write_if_changed(generated, profile_qml(source.read_text(encoding="utf-8"), enabled))
                 source = generated
             entry.text = str(source.resolve())
+    # Only the launcher header accepts an optional operator mark. Never
+    # substitute the application, session, installer or update identity.
+    if launcher_logo:
+        logo = Path(launcher_logo)
+        try:
+            if not logo.is_absolute() or not logo.is_file() or logo.stat().st_size > 4 * 1024 * 1024:
+                raise ValueError("FERNWEH_LAUNCHER_LOGO needs an absolute PNG path (up to 4 MiB)")
+            with logo.open("rb") as stream:
+                if stream.read(8) != b"\x89PNG\r\n\x1a\n":
+                    raise ValueError("FERNWEH_LAUNCHER_LOGO needs a PNG image")
+        except OSError:
+            raise ValueError("FERNWEH_LAUNCHER_LOGO cannot be read") from None
+        group = ET.SubElement(document.getroot(), "qresource", prefix="/brand")
+        ET.SubElement(group, "file", alias="launcher.png").text = str(logo.resolve())
     write_if_changed(output / "qml.qrc", ET.tostring(document.getroot(), encoding="unicode") + "\n")
 
 
@@ -143,7 +170,7 @@ def main():
         config = settings(os.environ)
         content = generate(config)
         if args.qml_output:
-            resources(args.qml_output, config["BrokerEnabled"])
+            resources(args.qml_output, config["BrokerEnabled"], os.environ.get("FERNWEH_LAUNCHER_LOGO", ""))
         write_if_changed(args.output, content)
     except (ValueError, OSError) as error:
         # Values never enter diagnostics: build logs can be shared publicly.

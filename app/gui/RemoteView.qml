@@ -105,6 +105,7 @@ Item {
             touchIdSetupDialog.close()
         }
         function onStateChanged() {
+            if (!RemoteBroker.signedIn) search.clear()
             if (!RemoteBroker.signedIn && touchIdSetupDialog.visible) touchIdSetupDialog.close()
             if (!RemoteBroker.signedIn) usernameField.prefill("")
         }
@@ -219,10 +220,13 @@ Item {
         modal: true
         standardButtons: Dialog.Ok | Dialog.Cancel
         onAccepted: RemoteBroker.startStreamBenchmark(hostId)
-        Label {
-            width: parent.width
-            text: qsTr("Start continuous motion on the signed-in workstation before testing. Fernweh will preview its supported hardware codecs one at a time using your selected displays. End the stream to stop the test.")
-            wrapMode: Text.Wrap
+        ColumnLayout {
+            width: benchmarkStart.availableWidth
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Start continuous motion on the signed-in workstation before testing. Fernweh will preview its supported hardware codecs one at a time using your selected displays. End the stream to stop the test.")
+                wrapMode: Text.Wrap
+            }
         }
     }
 
@@ -549,153 +553,208 @@ Item {
     }
 
     // ---------------------------------------------------------------- sign in
-    Rectangle {
-        id: signInPanel
+    Flickable {
+        id: signInScroll
+        anchors.fill: parent
         visible: !RemoteBroker.signedIn
-        anchors.centerIn: parent
-        width: Math.min(440, parent.width - 32)
-        height: signInColumn.implicitHeight + 48
-        color: theme.surface
-        radius: theme.radiusLarge
-        border.width: 1
-        border.color: theme.borderSubtle
+        clip: true
+        contentWidth: width
+        contentHeight: Math.max(height, signInPanel.height + 48)
+        boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.vertical: ScrollBar {}
 
-        ColumnLayout {
-            id: signInColumn
-            anchors.fill: parent
-            anchors.margins: 24
-            spacing: 8
+        Item {
+            id: signInPanel
+            readonly property bool wide: signInScroll.width >= 880
+            anchors.centerIn: parent
+            width: Math.min(wide ? 1000 : 450, signInScroll.width - (wide ? 100 : 56))
+            height: wide ? Math.max(landscape.height, signInColumn.implicitHeight) :
+                           skyline.height + 24 + signInColumn.implicitHeight
 
-            Label {
-                text: qsTr("Remote access")
-                color: theme.textPrimary
-                font.pointSize: 15
-                font.weight: Font.DemiBold
-                Layout.fillWidth: true
-            }
-            Label {
-                text: remoteView.passkeyReady ?
-                          qsTr("Sign in with Touch ID. This Mac holds your sign-in key.") :
-                          qsTr("Sign in with your studio account and the code from your authenticator app.")
-                color: theme.textSecondary
-                wrapMode: Text.Wrap
-                Layout.fillWidth: true
-            }
-            Label {
-                text: RemoteBroker.brokerAddress
-                color: theme.textDisabled
-                font.pointSize: 9
-                Layout.fillWidth: true
-                Layout.bottomMargin: 4
+            Image {
+                id: landscape
+                anchors.left: parent.left
+                visible: signInPanel.wide
+                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width * 0.49
+                height: width
+                source: visible ? "qrc:/gui/icons/horizon.svg" : ""
+                sourceSize: Qt.size(1200, 1200)
+                fillMode: Image.PreserveAspectFit
+                mipmap: true
+                Accessible.ignored: true
             }
 
-            Label {
-                text: qsTr("Username")
-                color: theme.textSecondary
-                Layout.fillWidth: true
-            }
-            BrokerUsernameField {
-                id: usernameField
-                rememberedUsername: RemoteBroker.rememberedUsername
-                Layout.fillWidth: true
-                Accessible.name: qsTr("Username")
-                enabled: !RemoteBroker.busy
-                inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
-                onTextChanged: remoteView.usePassword = false
-                Keys.onReturnPressed: remoteView.passkeyReady ? remoteView.submitSignIn() : passwordField.forceActiveFocus()
-                Keys.onEnterPressed: remoteView.passkeyReady ? remoteView.submitSignIn() : passwordField.forceActiveFocus()
-            }
-
-            Label {
-                visible: !remoteView.passkeyReady
-                text: qsTr("Password")
-                color: theme.textSecondary
-                Layout.fillWidth: true
-                Layout.topMargin: 4
-            }
-            PlankTextField {
-                id: passwordField
-                visible: !remoteView.passkeyReady
-                Layout.fillWidth: true
-                Accessible.name: qsTr("Password")
-                enabled: !RemoteBroker.busy
-                echoMode: TextInput.Password
-                inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
-                Keys.onReturnPressed: otpField.forceActiveFocus()
-                Keys.onEnterPressed: otpField.forceActiveFocus()
+            Row {
+                id: skyline
+                visible: !signInPanel.wide
+                spacing: theme.spaceMedium
+                Repeater {
+                    model: skyline.visible ? ["morning", "midday", "night"] : []
+                    Image {
+                        width: (signInPanel.width - 2 * skyline.spacing) / 3
+                        height: width
+                        source: "qrc:/gui/icons/" + modelData + ".svg"
+                        sourceSize: Qt.size(324, 324)
+                        mipmap: true
+                        Accessible.ignored: true
+                    }
+                }
             }
 
-            Label {
-                visible: !remoteView.passkeyReady
-                text: qsTr("Authenticator code")
-                color: theme.textSecondary
-                Layout.fillWidth: true
-                Layout.topMargin: 4
-            }
-            PlankTextField {
-                id: otpField
-                visible: !remoteView.passkeyReady
-                Layout.fillWidth: true
-                Accessible.name: qsTr("Authenticator code")
-                enabled: !RemoteBroker.busy
-                placeholderText: qsTr("6 digits")
-                maximumLength: 6
-                inputMethodHints: Qt.ImhDigitsOnly | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
-                validator: RegularExpressionValidator { regularExpression: /[0-9]{0,6}/ }
-                font.letterSpacing: 2
-                Keys.onReturnPressed: remoteView.submitSignIn()
-                Keys.onEnterPressed: remoteView.submitSignIn()
-            }
+            ColumnLayout {
+                id: signInColumn
+                anchors.right: parent.right
+                y: signInPanel.wide ? (parent.height - height) / 2 : skyline.height + 24
+                width: signInPanel.wide ? Math.max(360, parent.width * 0.42) : parent.width
+                spacing: 9
 
-            Label {
-                visible: !RemoteBroker.configured
-                text: qsTr("Remote access is not configured. Add the broker key (SPKI SHA-256 pin) in Settings.")
-                color: theme.warning
-                wrapMode: Text.Wrap
-                Layout.fillWidth: true
-                Layout.topMargin: 4
-            }
-
-            Label {
-                visible: remoteView.errorText !== "" && !RemoteBroker.signedIn &&
-                         remoteView.errorText !== RemoteBroker.sessionNotice
-                text: remoteView.errorText
-                color: theme.danger
-                wrapMode: Text.Wrap
-                Layout.fillWidth: true
-                Layout.topMargin: 4
-            }
-
-            // Progress gets its own line: beside two buttons it had no room
-            // left and elided to a couple of letters.
-            RowLayout {
-                visible: RemoteBroker.busy
-                Layout.fillWidth: true
-                Layout.topMargin: 4
-                spacing: theme.spaceSmall
-
-                BusyIndicator {
-                    running: parent.visible
-                    Layout.preferredWidth: 24
-                    Layout.preferredHeight: 24
+                Label {
+                    text: qsTr("Remote access")
+                    color: theme.textPrimary
+                    font.pixelSize: theme.titleSize
+                    font.weight: Font.Bold
+                    font.letterSpacing: -0.8
+                    Layout.fillWidth: true
                 }
                 Label {
-                    text: RemoteBroker.busyText
+                    font.pixelSize: theme.bodySize
+                    text: remoteView.passkeyReady ?
+                              qsTr("Use Touch ID on this Mac to sign in.") :
+                              qsTr("Sign in with your studio account and the code from your authenticator app.")
                     color: theme.textSecondary
                     wrapMode: Text.Wrap
                     Layout.fillWidth: true
                 }
-            }
+                Label {
+                    text: RemoteBroker.brokerAddress
+                    color: theme.textDisabled
+                    font.pixelSize: theme.captionSize
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    Layout.fillWidth: true
+                    Layout.bottomMargin: 10
+                }
 
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.topMargin: 8
-                spacing: theme.spaceMedium
-
-                Item {
+                Label {
+                    text: qsTr("Username")
+                    color: theme.textSecondary
                     Layout.fillWidth: true
                 }
-                Button {
+                BrokerUsernameField {
+                    id: usernameField
+                    font.pixelSize: theme.bodySize
+                    Layout.preferredHeight: 44
+                    rememberedUsername: RemoteBroker.rememberedUsername
+                    Layout.fillWidth: true
+                    Accessible.name: qsTr("Username")
+                    enabled: !RemoteBroker.busy
+                    inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                    onTextChanged: remoteView.usePassword = false
+                    Keys.onReturnPressed: remoteView.passkeyReady ? remoteView.submitSignIn() : passwordField.forceActiveFocus()
+                    Keys.onEnterPressed: remoteView.passkeyReady ? remoteView.submitSignIn() : passwordField.forceActiveFocus()
+                }
+
+                Label {
+                    visible: !remoteView.passkeyReady
+                    text: qsTr("Password")
+                    color: theme.textSecondary
+                    Layout.fillWidth: true
+                    Layout.topMargin: 4
+                }
+                PlankTextField {
+                    id: passwordField
+                    font.pixelSize: theme.bodySize
+                    Layout.preferredHeight: 44
+                    visible: !remoteView.passkeyReady
+                    Layout.fillWidth: true
+                    Accessible.name: qsTr("Password")
+                    enabled: !RemoteBroker.busy
+                    echoMode: TextInput.Password
+                    inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+                    Keys.onReturnPressed: otpField.forceActiveFocus()
+                    Keys.onEnterPressed: otpField.forceActiveFocus()
+                }
+
+                Label {
+                    visible: !remoteView.passkeyReady
+                    text: qsTr("Authenticator code")
+                    color: theme.textSecondary
+                    Layout.fillWidth: true
+                    Layout.topMargin: 4
+                }
+                PlankTextField {
+                    id: otpField
+                    font.pixelSize: theme.bodySize
+                    Layout.preferredHeight: 44
+                    visible: !remoteView.passkeyReady
+                    Layout.fillWidth: true
+                    Accessible.name: qsTr("Authenticator code")
+                    enabled: !RemoteBroker.busy
+                    placeholderText: qsTr("6 digits")
+                    maximumLength: 6
+                    inputMethodHints: Qt.ImhDigitsOnly | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+                    validator: RegularExpressionValidator { regularExpression: /[0-9]{0,6}/ }
+                    font.letterSpacing: 2
+                    Keys.onReturnPressed: remoteView.submitSignIn()
+                    Keys.onEnterPressed: remoteView.submitSignIn()
+                }
+
+                Label {
+                    visible: !RemoteBroker.configured
+                    text: qsTr("Remote access is not configured. Add the broker key (SPKI SHA-256 pin) in Settings.")
+                    color: theme.warning
+                    wrapMode: Text.Wrap
+                    Layout.fillWidth: true
+                    Layout.topMargin: 4
+                }
+
+                Label {
+                    visible: remoteView.errorText !== "" && !RemoteBroker.signedIn &&
+                             remoteView.errorText !== RemoteBroker.sessionNotice
+                    text: remoteView.errorText
+                    color: theme.danger
+                    wrapMode: Text.Wrap
+                    Layout.fillWidth: true
+                    Layout.topMargin: 4
+                }
+
+                // Progress gets its own line: beside two buttons it had no room
+                // left and elided to a couple of letters.
+                RowLayout {
+                    visible: RemoteBroker.busy
+                    Layout.fillWidth: true
+                    Layout.topMargin: 4
+                    spacing: theme.spaceSmall
+
+                    BusyIndicator {
+                        running: parent.visible
+                        Layout.preferredWidth: 24
+                        Layout.preferredHeight: 24
+                    }
+                    Label {
+                        text: RemoteBroker.busyText
+                        color: theme.textSecondary
+                        wrapMode: Text.Wrap
+                        Layout.fillWidth: true
+                    }
+                }
+
+                PlankAction {
+                    id: signInButton
+                    Layout.fillWidth: true
+                    Layout.topMargin: 8
+                    Layout.preferredHeight: 44
+                    text: remoteView.passkeyReady ? qsTr("Sign in with Touch ID") : qsTr("Sign in")
+                    highlighted: true
+                    enabled: !RemoteBroker.busy && RemoteBroker.configured &&
+                             usernameField.text.length > 0 &&
+                             (remoteView.passkeyReady ||
+                              (passwordField.text.length > 0 && otpField.text.length === 6))
+                    onClicked: remoteView.submitSignIn()
+                }
+                PlankAction {
+                    Layout.alignment: Qt.AlignHCenter
                     visible: remoteView.passkeyReady
                     text: qsTr("Use password instead")
                     flat: true
@@ -705,29 +764,19 @@ Item {
                         passwordField.forceActiveFocus()
                     }
                 }
-                Button {
-                    id: signInButton
-                    text: remoteView.passkeyReady ? qsTr("Sign in with Touch ID") : qsTr("Sign in")
-                    highlighted: true
-                    enabled: !RemoteBroker.busy && RemoteBroker.configured &&
-                             usernameField.text.length > 0 &&
-                             (remoteView.passkeyReady ||
-                              (passwordField.text.length > 0 && otpField.text.length === 6))
-                    onClicked: remoteView.submitSignIn()
-                }
-            }
 
-            // First sign-in (one-time password from the studio): the wizard.
-            Button {
-                Layout.alignment: Qt.AlignHCenter
-                Layout.topMargin: 4
-                visible: RemoteBroker.configured
-                text: qsTr("New to BDE fernweh? Set up your account")
-                flat: true
-                enabled: !RemoteBroker.busy
-                onClicked: {
-                    remoteView.errorText = ""
-                    stackView.push("qrc:/gui/OnboardingView.qml")
+                // First sign-in (one-time password from the studio): the wizard.
+                PlankAction {
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.topMargin: 4
+                    visible: RemoteBroker.configured
+                    text: qsTr("New to BDE fernweh? Set up your account")
+                    flat: true
+                    enabled: !RemoteBroker.busy
+                    onClicked: {
+                        remoteView.errorText = ""
+                        stackView.push("qrc:/gui/OnboardingView.qml")
+                    }
                 }
             }
         }
@@ -735,59 +784,89 @@ Item {
 
     // ------------------------------------------------------------- host list
     ColumnLayout {
+        id: workspace
         visible: RemoteBroker.signedIn
-        anchors.fill: parent
-        anchors.margins: 24
+        readonly property bool compact: width < 780
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.topMargin: 38
+        anchors.bottomMargin: 16
+        width: Math.min(1100, parent.width - (parent.width < 850 ? 40 : 88))
         spacing: theme.spaceMedium
 
         RowLayout {
             Layout.fillWidth: true
-            spacing: theme.spaceMedium
-
+            spacing: 8
             ColumnLayout {
-                spacing: 2
+                spacing: 6
                 Layout.fillWidth: true
                 Label {
-                    text: qsTr("Signed in as %1").arg(RemoteBroker.username)
+                    text: qsTr("Workstations")
                     color: theme.textPrimary
-                    font.pointSize: 13
-                    font.weight: Font.DemiBold
+                    font.pixelSize: theme.titleSize
+                    font.weight: Font.Bold
+                    font.letterSpacing: -0.8
                     elide: Label.ElideRight
                     Layout.fillWidth: true
                 }
                 Label {
-                    text: RemoteBroker.brokerAddress
-                    color: theme.textDisabled
-                    font.pointSize: 9
+                    text: qsTr("Signed in as %1").arg(RemoteBroker.username) + "   ·   " + RemoteBroker.brokerAddress
+                    textFormat: Text.PlainText
+                    color: theme.textSecondary
+                    font.pixelSize: theme.captionSize
                     Layout.fillWidth: true
+                    elide: Text.ElideRight
                 }
             }
-            BusyIndicator {
-                visible: RemoteBroker.busy
-                running: visible
-                Layout.preferredWidth: 28
-                Layout.preferredHeight: 28
-            }
-            Label {
-                visible: RemoteBroker.busy
-                text: RemoteBroker.busyText
-                color: theme.textSecondary
-            }
-            Button {
+            PlankAction {
                 text: qsTr("Refresh")
+                glyph: "refresh"
+                iconOnly: workspace.compact
                 enabled: !RemoteBroker.busy
                 onClicked: {
                     remoteView.errorText = ""
                     RemoteBroker.refreshHosts()
                 }
             }
-            Button {
+            PlankAction {
                 text: qsTr("Sign out")
+                glyph: "logout"
+                flat: true
+                iconOnly: workspace.compact
                 onClicked: {
                     remoteView.errorText = ""
                     RemoteBroker.logout()
                 }
             }
+        }
+
+        RowLayout {
+            visible: RemoteBroker.busy
+            Layout.fillWidth: true
+            BusyIndicator {
+                running: visible
+                Layout.preferredWidth: 24
+                Layout.preferredHeight: 24
+            }
+            Label {
+                text: RemoteBroker.busyText
+                color: theme.textSecondary
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+            }
+        }
+
+        WorkstationSearch {
+            id: search
+            hosts: RemoteBroker.hosts
+            Layout.fillWidth: true
+            Layout.topMargin: 12
+            Layout.preferredHeight: 44
+            font.pixelSize: theme.bodySize
+            Layout.bottomMargin: 6
+            onTextChanged: hostList.positionViewAtBeginning()
         }
 
         Label {
@@ -823,14 +902,15 @@ Item {
                 spacing: 4
 
                 Label {
-                    text: qsTr("No workstations yet")
+                    text: search.query ? qsTr("No matching workstations") : qsTr("No workstations yet")
                     color: theme.textPrimary
                     font.pointSize: 12
                     font.weight: Font.Medium
                     Layout.fillWidth: true
                 }
                 Label {
-                    text: qsTr("No workstation is assigned to you for remote access. Ask the studio to assign yours, then choose Refresh.")
+                    text: search.query ? qsTr("Try a different name or clear the search.") :
+                          qsTr("No workstation is assigned to you for remote access. Ask the studio to assign yours, then choose Refresh.")
                     color: theme.textSecondary
                     wrapMode: Text.Wrap
                     Layout.fillWidth: true
@@ -843,8 +923,10 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
-            spacing: 8
-            model: RemoteBroker.hosts
+            spacing: 10
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar {}
+            model: search.matches
 
             delegate: RemoteWorkstationCard {
                 width: hostList.width

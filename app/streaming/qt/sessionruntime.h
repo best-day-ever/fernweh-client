@@ -86,6 +86,7 @@ private:
     QThread* m_Worker = nullptr;
     QTimer m_Tick;
     QTimer m_StartupDeadline;
+    std::atomic_bool m_PrimaryVisible{false};
     QSize m_StreamSize;
     std::mutex m_CommandMutex;
     std::condition_variable m_CommandChanged;

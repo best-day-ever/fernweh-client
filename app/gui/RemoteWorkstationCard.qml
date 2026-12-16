@@ -15,81 +15,102 @@ Rectangle {
     signal settingsRequested()
     signal connectRequested()
     signal benchmarkRequested()
-    implicitHeight: Math.max(68, content.implicitHeight + 24)
+    readonly property bool compact: width < 735
+    readonly property bool occupied: statusCurrent && host.online && !host.sharedDesktop &&
+                                     (host.busy || people.length > 0 || !!host.inUseBy)
+    readonly property color stateColor: !statusCurrent || !host.online ? theme.textDisabled :
+                                        host.sharedDesktop ? theme.shared : occupied ? theme.morning : theme.success
+    implicitHeight: Math.max(90, content.implicitHeight + 32)
     height: implicitHeight
     radius: theme.radiusMedium
-    color: theme.surface
+    color: hover.hovered ? theme.surfaceRaised : theme.surface
     border.width: 1
-    border.color: theme.borderSubtle
+    border.color: hover.hovered ? theme.border : theme.borderSubtle
+    HoverHandler { id: hover }
 
     PlankTheme { id: theme }
     RowLayout {
         id: content
         anchors.fill: parent
-        anchors.margins: 12
-        anchors.leftMargin: 16
-        anchors.rightMargin: 16
-        spacing: theme.spaceMedium
-        Rectangle {
-            width: 10; height: 10; radius: 5
-            color: !card.statusCurrent || !card.host.online ? theme.textDisabled :
-                   (!card.host.sharedDesktop && (card.host.busy || card.people.length > 0 || card.host.inUseBy !== "") ? theme.warning : theme.success)
-            Layout.alignment: Qt.AlignVCenter
+        anchors.margins: 16
+        spacing: 16
+        WorkstationScreen {
+            visible: card.width >= 520
+            online: card.statusCurrent && card.host.online
+            shared: card.host.sharedDesktop === true
+            occupied: card.occupied
         }
         ColumnLayout {
-            spacing: 3
+            spacing: 5
             Layout.fillWidth: true
             Label {
                 text: card.host.name
                 color: theme.textPrimary
-                font.pointSize: 12
-                font.weight: Font.Medium
+                font.pixelSize: theme.nameSize
+                font.weight: Font.Bold
                 elide: Label.ElideRight
                 Layout.fillWidth: true
                 textFormat: Text.PlainText
             }
-            Label {
-                objectName: "workstationStatus"
-                text: card.statusCurrent ? card.statusText : qsTr("Status unavailable")
-                color: theme.textSecondary
-                font.pointSize: 10
-                wrapMode: Text.Wrap
+            RowLayout {
                 Layout.fillWidth: true
-                textFormat: Text.PlainText
+                spacing: 7
+                Rectangle {
+                    implicitWidth: 8
+                    implicitHeight: 8
+                    radius: 4
+                    color: card.stateColor
+                }
+                Label {
+                    objectName: "workstationStatus"
+                    text: card.statusCurrent ? card.statusText : qsTr("Status unavailable")
+                    color: theme.textSecondary
+                    font.pixelSize: theme.captionSize
+                    wrapMode: Text.Wrap
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                }
             }
             Label {
                 objectName: "connectedPeople"
                 visible: card.people.length > 0
                 text: qsTr("Connected (%1): %2").arg(card.people.length).arg(card.people.join(", "))
-                color: theme.textPrimary
-                font.pointSize: 10
+                color: theme.textSecondary
+                font.pixelSize: theme.captionSize
                 wrapMode: Text.Wrap
                 Layout.fillWidth: true
                 textFormat: Text.PlainText
             }
         }
-        Button {
+        PlankAction {
             objectName: "benchmarkButton"
+            glyph: "speed"
+            iconOnly: card.compact
             text: qsTr("Test connection…")
             Accessible.name: qsTr("Test connection to %1").arg(card.host.name)
             flat: true
             enabled: card.statusCurrent && card.host.connectable && !card.busy
             onClicked: card.benchmarkRequested()
         }
-        Button {
+        PlankAction {
+            objectName: "workstationSettings"
+            glyph: "sliders"
+            iconOnly: card.compact
             text: qsTr("Settings…")
             Accessible.name: qsTr("Settings for %1").arg(card.host.name)
             flat: true
             enabled: !card.busy
             onClicked: card.settingsRequested()
         }
-        Button {
+        PlankAction {
             objectName: "connectButton"
+            Layout.minimumWidth: 140
+            Layout.preferredHeight: 40
             text: card.canConnect && card.tryConnect ? qsTr("Try connecting") : qsTr("Connect")
             Accessible.name: card.canConnect && card.tryConnect ?
                              qsTr("Try connecting to %1").arg(card.host.name) :
                              qsTr("Connect to %1").arg(card.host.name)
-            highlighted: card.canConnect
+            highlighted: card.canConnect && !card.tryConnect
             enabled: card.canConnect && !card.busy
             onClicked: card.connectRequested()
         }

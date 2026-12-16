@@ -1,3 +1,11 @@
+## 1.2.59 — Workstations and reconnects
+
+- Switch between Remote and Local in the launcher. Find an assigned workstation by name.
+- See shared sessions and connection status beside each workstation.
+- Wait for the new desktop picture before forwarding input after a reconnect.
+- Keep the selected stream bitrate when the connection resumes.
+- Restore Mac displays after minimizing and align Windows clicks with resized video.
+
 ## 1.2.41 — Clearer display setup
 
 - Start with simple desktop-size choices, including Larger text for high-resolution screens.

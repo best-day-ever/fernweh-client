@@ -26,6 +26,27 @@ struct QtSessionLayout
     bool guest = false;
 };
 
+// The primary window owns minimize and restore. Its siblings need an
+// explicit show after restore, even when the display plan did not change.
+struct QtPlannedWindows
+{
+    bool collapsed;
+    bool restoreSiblings;
+    bool fullscreen;
+
+    template<class Shell>
+    bool update(Shell& shell, bool primary, bool selected) const
+    {
+        if (!selected || (collapsed && !primary)) {
+            shell.hide();
+            return false;
+        }
+        if (!primary && restoreSiblings && !shell.isVisible())
+            shell.showSession(fullscreen);
+        return true;
+    }
+};
+
 // Projection only: Host geometry is authoritative after an arrangement launch.
 // This does not discover displays, alter a profile or send a Host request.
 inline QtSessionLayout qtSessionLayout(const DisplayPlanner::Plan& plan,

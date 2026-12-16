@@ -30,11 +30,13 @@ public:
             if (tracked) m_ConsumedKeys.reset(scan);
             return tracked;
         }
+        // A new physical press supersedes a shortcut whose release was lost.
+        if (tracked && !key.repeat) m_ConsumedKeys.reset(scan);
         if (!(key.mod & SDL_KMOD_CTRL) || !(key.mod & SDL_KMOD_ALT) ||
-                !(key.mod & SDL_KMOD_SHIFT)) return tracked;
+                !(key.mod & SDL_KMOD_SHIFT)) return tracked && key.repeat;
         // Resolve layout-aware letters before the physical-key fallback.
         const Action action = resolve(key);
-        if (action == None) return tracked;
+        if (action == None) return tracked && key.repeat;
         if (scan < SDL_SCANCODE_COUNT) m_ConsumedKeys.set(scan);
         if (!key.repeat) {
             if (action == Disconnect) m_Pending.fetch_or(Disconnect);

@@ -1,4 +1,6 @@
 #include "../../app/streaming/planksessionhotkeys.h"
+#include "../../app/streaming/input/inputrecovery.h"
+#include "../../app/streaming/input/pressedkeys.h"
 #include <QtTest>
 
 class TestSessionHotkeys : public QObject
@@ -16,6 +18,127 @@ class TestSessionHotkeys : public QObject
         return result;
     }
 private slots:
+    void bufferedInputStaysLocalAcrossFirstPicture()
+    {
+        PlankInputRecovery recovery;
+        SDL_Event event {};
+        event.key = key(SDL_SCANCODE_V, SDLK_V, true, SDL_KMOD_CTRL);
+        event.type = SDL_EVENT_KEY_DOWN;
+        event.common.timestamp = 25;
+        QVERIFY(recovery.localOnly(event, false));
+        recovery.pictureAccepted(30);
+        QVERIFY(recovery.localOnly(event, true));
+        for (auto type : {SDL_EVENT_MOUSE_BUTTON_DOWN, SDL_EVENT_MOUSE_WHEEL, SDL_EVENT_PEN_DOWN}) {
+            event.type = type;
+            QVERIFY(recovery.localOnly(event, true));
+        }
+        event.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+        event.common.timestamp = 31;
+        QVERIFY(!recovery.localOnly(event, true));
+        QVERIFY(recovery.localOnly(event, false));
+        recovery.pictureAccepted(50);
+        QVERIFY(recovery.localOnly(event, true));
+        event.type = SDL_EVENT_RENDER_DEVICE_RESET;
+        QVERIFY(!recovery.localOnly(event, false));
+    }
+
+    void startupCaptureWaitsForPictureAndFocus()
+    {
+        struct Input {
+            int captures = 0;
+            void finishRawHidReconnect() { QFAIL("No handoff at startup"); }
+            void setCaptureActive(bool active) { if (active) ++captures; }
+        } input;
+        PlankInputRecovery recovery;
+        recovery.requestCapture();
+        QCOMPARE(input.captures, 0);
+        recovery.resume(input, false);
+        QCOMPARE(input.captures, 0);
+        recovery.restoreCapture(input);
+        recovery.restoreCapture(input);
+        QCOMPARE(input.captures, 1);
+    }
+
+    void replacementCaptureRequiresSuccessAndFocus()
+    {
+        struct Input {
+            QStringList calls;
+            bool captured = true;
+            bool isCaptureActive() { return captured; }
+            void notifyFocusLost() { calls << "release"; }
+            void setCaptureActive(bool active) {
+                calls << (active ? "capture" : "ungrab");
+                captured = active;
+            }
+            void beginRawHidReconnect() { calls << "detach"; }
+            void finishRawHidReconnect() { calls << "attach"; }
+        } input;
+        PlankInputRecovery recovery;
+        recovery.suspend(input);
+        recovery.restoreCapture(input);
+        QCOMPARE(input.calls, QStringList({"release", "ungrab", "detach"}));
+        QVERIFY(!input.captured);
+        recovery.resume(input, false);
+        QCOMPARE(input.calls.last(), QString("attach"));
+        QVERIFY(!input.captured);
+        recovery.suspend(input);
+        recovery.resume(input, false);
+        recovery.restoreCapture(input);
+        recovery.restoreCapture(input);
+        QCOMPARE(input.calls.count("capture"), 1);
+        QVERIFY(input.captured);
+        input.captured = false;
+        recovery.suspend(input);
+        recovery.resume(input, true);
+        QVERIFY(!input.captured);
+        input.captured = true;
+        recovery.suspend(input);
+        recovery.resume(input, true);
+        QCOMPARE(input.calls.last(), QString("capture"));
+        QVERIFY(input.captured);
+    }
+
+    void releaseKeepsWireKeyAndNormalization()
+    {
+        PlankPressedKeys keys;
+        QList<PlankPressedKeys::Key> released;
+        auto release = [&](short key, char flags) { released.append({key, flags}); };
+        for (short vk : {0xdc, 0xe2}) {
+            for (char flag : {0, 1}) {
+                keys.update(vk, 0, true);
+                keys.update(vk, 1, true);
+                keys.update(vk, 1 - flag, false);
+                released.clear();
+                keys.releaseAll(release);
+                keys.releaseAll(release);
+                QCOMPARE(released.size(), 1);
+                QCOMPARE(quint16(released.first().first), quint16(0x8000 | vk));
+                QCOMPARE(released.first().second, flag);
+            }
+        }
+        keys.consumePasteRelease();
+        keys.releaseAll(release);
+        QVERIFY(!keys.skipPasteRelease(false));
+        keys.consumePasteRelease();
+        QVERIFY(!keys.skipPasteRelease(true));
+        QVERIFY(!keys.skipPasteRelease(false));
+        keys.consumePasteRelease();
+        QVERIFY(keys.skipPasteRelease(false));
+    }
+
+    void newPressAfterMissingShortcutRelease()
+    {
+        PlankSessionHotkeys controls;
+        QVERIFY(controls.handle(key(SDL_SCANCODE_T, SDLK_T)));
+        auto event = key(SDL_SCANCODE_T, SDLK_T, true, SDL_KMOD_NONE);
+        event.repeat = true;
+        QVERIFY(controls.handle(event));
+        event.repeat = false;
+        QVERIFY(!controls.handle(event));
+        event.down = false;
+        QVERIFY(!controls.handle(event));
+    }
+
     void reservedControls_data()
     {
         QTest::addColumn<int>("scan"); QTest::addColumn<quint32>("letter");

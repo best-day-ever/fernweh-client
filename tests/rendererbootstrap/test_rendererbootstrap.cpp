@@ -84,7 +84,86 @@ private slots:
         QVERIFY(PlankSessionEvents::waitForEvent(event, 1, m_Window, true));
         QCOMPARE(event.type, Uint32(SDL_EVENT_RENDER_DEVICE_RESET));
         QCOMPARE(SDL_PeepEvents(nullptr, 0, SDL_PEEKEVENT, SDL_EVENT_USER, SDL_EVENT_USER), count);
+        PlankSessionEvents::ControlEvents commands;
+        commands.reconnect.post();
+        commands.reset.post();
+        commands.quit.post();
+        QVERIFY(commands.takeRejected(event, false));
+        QCOMPARE(event.type, Uint32(SDL_EVENT_QUIT));
+        QVERIFY(commands.takeRejected(event, false));
+        QCOMPARE(event.user.code, SDL_CODE_PLANK_RECONNECT);
+        QVERIFY(!commands.takeRejected(event, true));
+        commands.complete.post();
+        QVERIFY(!commands.takeRejected(event, true));
+        QCOMPARE(SDL_PeepEvents(nullptr, 0, SDL_PEEKEVENT, SDL_EVENT_USER, SDL_EVENT_USER), count);
+        SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+        SDL_Event key {};
+        key.type = SDL_EVENT_KEY_DOWN;
+        QVERIFY(SDL_PushEvent(&key));
+        QVERIFY(!commands.takeRejected(event, true));
+        QVERIFY(SDL_WaitEventTimeout(&event, 50));
+        QCOMPARE(event.type, Uint32(SDL_EVENT_KEY_DOWN));
+        QVERIFY(SDL_WaitEventTimeout(&event, 50));
+        QCOMPARE(event.user.code, SDL_CODE_PLANK_RECONNECT_COMPLETE);
+        SDL_SetEventFilter([](void*, SDL_Event*) { return false; }, nullptr);
+        commands.complete.post();
+        SDL_SetEventFilter(nullptr, nullptr);
+        QVERIFY(commands.takeRejected(event, true));
+        QCOMPARE(event.user.code, SDL_CODE_PLANK_RECONNECT_COMPLETE);
+        QVERIFY(commands.takeRejected(event, false));
+        QCOMPARE(event.type, Uint32(SDL_EVENT_RENDER_DEVICE_RESET));
+        QVERIFY(!commands.takeRejected(event, false));
     }
+    void acceptedCommandsAreDispatchedOnlyOnce()
+    {
+        PlankSessionEvents::ControlEvents commands;
+        commands.reconnect.post();
+        SDL_Event event {};
+        QVERIFY(!commands.takeRejected(event, false));
+        QVERIFY(SDL_WaitEventTimeout(&event, 50));
+        QCOMPARE(event.user.code, SDL_CODE_PLANK_RECONNECT);
+        QVERIFY(!commands.takeRejected(event, false));
+        SDL_SetEventFilter([](void*, SDL_Event*) { return false; }, nullptr);
+        commands.applyScreens.post();
+        commands.permission.post();
+        commands.position.post();
+        commands.position.post();
+        commands.cursor.post();
+        commands.tablet.post();
+        SDL_SetEventFilter(nullptr, nullptr);
+        QVERIFY(commands.takeRejected(event, true));
+        QCOMPARE(event.user.code, SDL_CODE_PLANK_CURSOR);
+        QVERIFY(commands.takeRejected(event, true));
+        QCOMPARE(event.user.code, SDL_CODE_PLANK_TABLET_CURSOR);
+        QVERIFY(commands.takeRejected(event, true));
+        QCOMPARE(event.user.code, SDL_CODE_PLANK_CURSOR_POSITION);
+        QVERIFY(!commands.takeRejected(event, true));
+        QVERIFY(commands.takeRejected(event, false));
+        QCOMPARE(event.user.code, SDL_CODE_PLANK_COLLABORATION_PERMISSION);
+        QVERIFY(commands.takeRejected(event, false));
+        QCOMPARE(event.user.code, SDL_CODE_PLANK_APPLY_SCREENS);
+        QVERIFY(!commands.takeRejected(event, false));
+    }
+    void resetWhileMinimizedWaitsForRestore()
+    {
+        PlankSessionEvents::ControlEvents commands;
+        SDL_Event event {};
+        SDL_SetEventFilter([](void*, SDL_Event*) { return false; }, nullptr);
+        commands.reset.post();
+        SDL_SetEventFilter(nullptr, nullptr);
+        QVERIFY(commands.takeRejected(event, false));
+        QCOMPARE(event.type, Uint32(SDL_EVENT_RENDER_DEVICE_RESET));
+        QVERIFY(commands.deferReset(true));
+        QVERIFY(!commands.takeRejected(event, false));
+        QVERIFY(commands.needsDecoder(false)); // retained decoder
+        QVERIFY(commands.needsDecoder(true));  // non-retained decoder
+        QVERIFY(PlankSessionEvents::waitForEvent(event, 1, m_Window, commands.needsDecoder(false)));
+        QCOMPARE(event.type, Uint32(SDL_EVENT_RENDER_DEVICE_RESET));
+        QVERIFY(!commands.deferReset(false));
+        QVERIFY(!commands.needsDecoder(false));
+        QVERIFY(!commands.takeRejected(event, false));
+    }
+
     void missingWindowAndReconnectKeepWaiting()
     {
         SDL_Event event {};

@@ -33,6 +33,37 @@ class MacQtSessionTest final : public QObject
 {
     Q_OBJECT
 private slots:
+    void toolbarMetersFollowVideoAndControlsStayImmediate()
+    {
+        QWindow host;
+        Control control(&host);
+        QtSessionWindow scene(&host, &control);
+        scene.setLiveSession(true);
+        QSignalSpy changes(&scene, &QtSessionWindow::telemetryChanged);
+        scene.setTelemetry({{"fps", 12}});
+        scene.flushVideoReadouts();
+        QCOMPARE(changes.count(), 0);
+        scene.toggleToolbar();
+        QCOMPARE(changes.count(), 1);
+        scene.setTelemetry({{"fps", 25}});
+        scene.setTelemetry({{"fps", 30}, {"loss", 1.0}});
+        QCOMPARE(changes.count(), 1);
+        scene.flushVideoReadouts();
+        QCOMPARE(changes.count(), 2);
+        QCOMPARE(scene.telemetry().value("fps").toInt(), 30);
+        scene.setTelemetry({{"fps", 24}});
+        QTRY_COMPARE_WITH_TIMEOUT(changes.count(), 3, 500);
+        scene.setWaiting(true);
+        scene.setTelemetry({{"fps", 20}});
+        scene.flushVideoReadouts();
+        QCOMPARE(changes.count(), 3);
+        scene.setWaiting(false);
+        QCOMPARE(changes.count(), 4);
+        scene.toggleToolbar();
+        scene.setTelemetry({{"fps", 50}, {"collaborationText", "Guest"}});
+        QCOMPARE(changes.count(), 5);
+    }
+
     void physicalMacKeysAndShortcuts()
     {
         QCOMPARE(qtRemoteKey(0).vk, 0x41); // A has a valid zero Cocoa code.
@@ -149,6 +180,30 @@ private slots:
             QCOMPARE(single->property("checked").toBool(),!span);
         }
     }
+    void missingLocalReleaseDoesNotSwallowTheNextRemoteRelease()
+    {
+        QWindow host;
+        Control control(&host);
+        QtSessionWindow scene(&host, &control);
+        scene.setLiveSession(true);
+        scene.setRemoteInputEnabled(false);
+        QSignalSpy remote(&scene, &QtSessionWindow::remoteKey);
+        QSignalSpy resume(&scene, &QtSessionWindow::inputRecaptureRequested);
+        QKeyEvent shortcut(QEvent::KeyPress, Qt::Key_Z,
+                Qt::MetaModifier | Qt::AltModifier | Qt::ShiftModifier, 6, 6, 0);
+        QCoreApplication::sendEvent(&scene, &shortcut);
+        QCOMPARE(resume.count(), 1);
+        scene.setRemoteInputEnabled(true);
+        scene.cancelInput();
+        for (auto type : {QEvent::KeyPress, QEvent::KeyRelease}) {
+            QKeyEvent event(type, Qt::Key_Z, Qt::NoModifier, 6, 6, 0);
+            QCoreApplication::sendEvent(&scene, &event);
+        }
+        QCOMPARE(remote.count(), 2);
+        QVERIFY(remote.first().at(2).toBool());
+        QVERIFY(!remote.last().at(2).toBool());
+    }
+
     void toolbarShortcutWorksWithReleasedInputAndKeepsPinPreference()
     {
         QWindow host; host.resize(1440,900);

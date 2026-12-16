@@ -596,7 +596,11 @@ bool DXVA2Renderer::initializeDevice(SDL_Window* window, bool enableVsync)
         d3dpp.Windowed = true;
         d3dpp.BackBufferFormat = D3DFMT_UNKNOWN;
 
-        SDL_GetWindowSize(window, (int*)&d3dpp.BackBufferWidth, (int*)&d3dpp.BackBufferHeight);
+        int drawableWidth = 0, drawableHeight = 0;
+        if (!SDL_GetWindowSizeInPixels(window, &drawableWidth, &drawableHeight) ||
+                drawableWidth <= 0 || drawableHeight <= 0) return false;
+        d3dpp.BackBufferWidth = static_cast<UINT>(drawableWidth);
+        d3dpp.BackBufferHeight = static_cast<UINT>(drawableHeight);
     }
 
     BOOL dwmEnabled;
@@ -1107,9 +1111,7 @@ void DXVA2Renderer::renderFrame(AVFrame *frame)
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                      "Clear() failed: %x",
                      hr);
-        SDL_Event event;
-        event.type = SDL_EVENT_RENDER_DEVICE_RESET;
-        SDL_PushEvent(&event);
+        Session::requestDecoderReset();
         return;
     }
 
@@ -1118,9 +1120,7 @@ void DXVA2Renderer::renderFrame(AVFrame *frame)
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                      "BeginScene() failed: %x",
                      hr);
-        SDL_Event event;
-        event.type = SDL_EVENT_RENDER_DEVICE_RESET;
-        SDL_PushEvent(&event);
+        Session::requestDecoderReset();
         return;
     }
 
@@ -1144,9 +1144,7 @@ void DXVA2Renderer::renderFrame(AVFrame *frame)
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                          "StretchRect() failed: %x",
                          hr);
-            SDL_Event event;
-            event.type = SDL_EVENT_RENDER_DEVICE_RESET;
-            SDL_PushEvent(&event);
+            Session::requestDecoderReset();
             return;
         }
     }
@@ -1161,9 +1159,7 @@ void DXVA2Renderer::renderFrame(AVFrame *frame)
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                      "EndScene() failed: %x",
                      hr);
-        SDL_Event event;
-        event.type = SDL_EVENT_RENDER_DEVICE_RESET;
-        SDL_PushEvent(&event);
+        Session::requestDecoderReset();
         return;
     }
 
@@ -1179,9 +1175,7 @@ void DXVA2Renderer::renderFrame(AVFrame *frame)
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                      "PresentEx() failed: %x",
                      hr);
-        SDL_Event event;
-        event.type = SDL_EVENT_RENDER_DEVICE_RESET;
-        SDL_PushEvent(&event);
+        Session::requestDecoderReset();
         return;
     }
 }

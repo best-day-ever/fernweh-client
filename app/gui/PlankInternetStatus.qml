@@ -53,9 +53,10 @@ NavigableToolButton {
             objectName: "internetStatusLabel"
             text: control.monitor.statusText
             textFormat: Text.PlainText
-            color: control.statusColor
-            font.pointSize: 12
-            font.weight: Font.DemiBold
+            color: theme.textSecondary
+            font.pixelSize: 13
+            font.weight: Font.Medium
+            visible: !control.launcherWindow || control.launcherWindow.width >= 710
         }
     }
     ToolTip.visible: hovered

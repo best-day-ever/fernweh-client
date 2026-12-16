@@ -5,6 +5,7 @@
 #include "streaming/plankpresentation.h"
 #include "streaming/plankembeddedcursor.h"
 #include "streaming/planksessionhotkeys.h"
+#include "pressedkeys.h"
 #include "remotecursor.h"
 #include "streaming/planksharedpointer.h"
 #include "immersivemouse.h"
@@ -82,7 +83,7 @@ public:
 
     void refreshWaylandTabletCursorParents();
 
-    void handleKeyEvent(SDL_KeyboardEvent* event);
+    void handleKeyEvent(SDL_KeyboardEvent* event, bool localOnly = false);
     PlankSessionHotkeys::Action takeSessionHotkey() { return m_SessionHotkeys.take(); }
 #ifdef Q_OS_MACOS
     bool handleCapturedMacKeyEvent(const SDL_Event& event);
@@ -121,6 +122,7 @@ public:
     void finishRawHidReconnect();
 
     void resetRemoteCursorPositionEpoch();
+    void resetCursorMailbox() { m_RemoteCursorMailbox.reset(); }
 
     void raiseAllKeys();
 
@@ -208,12 +210,12 @@ private:
     bool m_CompositorCursorRequestedVisible;
     bool m_TabletCursorActive;
 
-    QSet<short> m_KeysDown;
+    PlankPressedKeys m_KeysDown;
+    bool m_Reconnecting = false;
     bool m_FakeMouseCaptureActive;
     bool m_HasActivatedCapture;
     unsigned m_MousePressFailureLogs;
     bool m_KeyboardCaptureActive;
-    bool m_FilePasteKeyUpConsumed = false;
     StreamingPreferences::CaptureSysKeysMode m_CaptureSystemKeysMode;
     bool m_ImmersiveKeyboardMode;
     bool m_MouseCursorCapturedVisibilityState;

@@ -153,6 +153,8 @@ bool FFmpegVideoDecoder::suspendForReconnect()
     if (m_Pacer != nullptr) {
         m_Pacer->discardQueuedFrames();
     }
+    m_LiveDecoded.store(false);
+    m_DirectPresentation.store(false);
     if (m_FrontendRenderer != nullptr) m_FrontendRenderer->discardPendingFrames();
     avcodec_flush_buffers(m_VideoDecoderCtx);
     m_FramesIn = 0;
@@ -1965,6 +1967,10 @@ void FFmpegVideoDecoder::decoderThreadProc()
                     }
 
                     m_ActiveWndVideoStats.decodedFrames++;
+                    if (!m_LiveDecoded.load(std::memory_order_relaxed)) {
+                        m_LiveDecoded.store(true);
+                        qInfo("First live frame decoded at %dx%d", frame->width, frame->height);
+                    }
                     PlankVideoPipeline::decodedFrames.fetch_add(1, std::memory_order_relaxed);
 
                     // Queue the frame for rendering (or render now if pacer is disabled)
@@ -1972,6 +1978,8 @@ void FFmpegVideoDecoder::decoderThreadProc()
                                               PlankVideoPipeline::Stage::SubmitPacer);
                     if (m_FrontendRenderer->ownsPresentationScheduling()) {
                         m_FrontendRenderer->renderFrame(frame);
+                        if (m_FrontendRenderer->lastRenderAccepted())
+                            m_DirectPresentation.store(true, std::memory_order_relaxed);
                         av_frame_free(&frame);
                     } else {
                         m_Pacer->submitFrame(frame);

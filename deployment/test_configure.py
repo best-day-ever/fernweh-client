@@ -16,6 +16,30 @@ class DeploymentSettings(unittest.TestCase):
                 "FERNWEH_BROKER_PINS": "a" * 64,
                 "FERNWEH_PASSKEY_RP_ID": "ipa.example.org"}
 
+    def test_launcher_mark_is_optional_and_cleared_on_reconfiguration(self):
+        import xml.etree.ElementTree as ET
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            logo = Path(__file__).resolve().parents[1] / "app/res/plank-logo.png"
+            for broker in (False, True):
+                resources(output, broker, str(logo))
+                mark = ET.parse(output / "qml.qrc").find("./qresource[@prefix='/brand']/file")
+                self.assertEqual(mark.get("alias"), "launcher.png")
+                self.assertEqual(Path(mark.text), logo)
+                resources(output, broker)
+                self.assertIsNone(ET.parse(output / "qml.qrc").find("./qresource[@prefix='/brand']"))
+
+    def test_launcher_rejects_missing_and_non_png_files_without_logging_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            logo = output / "operator-private.png"
+            for data in (None, b"wrong format"):
+                if data:
+                    logo.write_bytes(data)
+                with self.assertRaises(ValueError) as error:
+                    resources(output, True, str(logo))
+                self.assertNotIn(str(logo), str(error.exception))
+
     def test_default_build_has_no_endpoint_trust_or_updates(self):
         self.assertEqual(settings({}), {"BrokerEnabled": False, "BrokerHost": "", "BrokerPort": 29000,
                          "BrokerPins": "", "PasskeyRpId": "", "UpdatesEnabled": False})
